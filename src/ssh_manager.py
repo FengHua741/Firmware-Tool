@@ -121,9 +121,14 @@ def classify_error(message):
         return 'host_key_mismatch'
     if '认证失败' in msg or 'authentication' in lowered or 'password' in lowered:
         return 'auth_failed'
-    if '无法到达' in msg or 'no route to host' in lowered or 'errno 113' in lowered:
+    # 下面的中文片段同时覆盖本模块产生的新文案与历史版本的旧文案，
+    # 保证错误消息被转成字符串再传回来时仍能正确归类。
+    if ('无法到达' in msg or '目标不可达' in msg or '无法解析主机名' in msg
+            or 'no route to host' in lowered or 'errno 113' in lowered
+            or 'unreachable' in lowered or 'getaddrinfo' in lowered):
         return 'no_route'
-    if '端口未开放' in msg or 'connection refused' in lowered or 'errno 111' in lowered:
+    if ('端口未开放' in msg or '端口不通' in msg or 'connection refused' in lowered
+            or 'errno 111' in lowered):
         return 'connection_refused'
     if '被远端重置' in msg or 'protocol banner' in lowered or 'connection reset' in lowered:
         return 'connection_reset'

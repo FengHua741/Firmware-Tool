@@ -180,10 +180,9 @@ def handle_lan_access():
             snapshot = controller.set_lan_access(enabled, preferred_port=port)
             logger.info(f'局域网访问已{"开启" if enabled else "关闭"}，'
                         f'当前监听 {snapshot["host"]}:{snapshot["port"]}')
+            # 只更新内存端口；不改用户配置的首选端口
             if snapshot['port'] != port:
-                config['port'] = snapshot['port']
                 shared.PORT = snapshot['port']
-                save_config(config)
             try:
                 from websocket_manager import broadcast
                 broadcast('server_rebound', snapshot)

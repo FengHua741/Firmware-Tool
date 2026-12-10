@@ -207,12 +207,12 @@ def main(argv=None):
     host, port = controller.start(lan_access=lan_access,
                                   preferred_port=preferred_port)
 
-    # 实际端口与配置不一致时，把实际值写回配置并提示（R6 第 3 条验收）
+    # 端口被占用时提示实际地址（R6 第 3 条验收）。
+    # 这里只更新内存中的 PORT，不写回 config.json —— 用户配置的首选端口应保持不变，
+    # 下次启动若该端口已空闲就会回到首选端口（否则多开一次就被永久改掉）。
     if port != preferred_port:
         print(f'{texts["port_changed"]}: {preferred_port} → {port}')
-        config['port'] = port
         shared.PORT = port
-        shared.save_config(config)
     # 同步 bind_host，让设置页显示的状态与实际监听一致
     if config.get('bind_host') != host or config.get('lan_access') != lan_access:
         config['bind_host'] = host

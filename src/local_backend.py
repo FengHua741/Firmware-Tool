@@ -140,8 +140,13 @@ def find_serial_by_identity(vid='', pid='', serial_number=''):
 
     Windows 下 COM 号会变，但 VID/PID + 序列号稳定 —— 烧录流程用它重新定位设备。
     """
-    want_vid = (vid or '').lower().lstrip('0x')
-    want_pid = (pid or '').lower().lstrip('0x')
+    # 注意不能用 lstrip('0x')：那会把 '0483' 里前导的 '0' 也剥掉，导致匹配不上
+    def _normalize_id(value):
+        text = str(value or '').strip().lower()
+        return text[2:] if text.startswith('0x') else text
+
+    want_vid = _normalize_id(vid)
+    want_pid = _normalize_id(pid)
     for device in list_serial_devices():
         if want_vid and device['vid'] != want_vid:
             continue
@@ -448,13 +453,15 @@ def detect_can_adapters(configured=()):
     except LocalBackendError:
         pass
 
-    # 4. PCAN（安装了 PCANBasic 驱动时可用）
-    try:
-        import can  # noqa: F401
-        from can.interfaces.pcan import PcanBus  # noqa: F401
-        _add('PCAN_USBBUS1', 'PEAK PCAN-USB', 'pcan', 'PCAN_USBBUS1', 'driver')
-    except Exception:
-        pass
+    # 4. PCAN：只在真的装了 PEAK 驱动时才列出。
+    #    注意不能只看 `import can.interfaces.pcan` 是否成功 —— python-can 自带该模块，
+    #    那样会在任何机器上都报出一个不存在的适配器。
+    if IS_WINDOWS:
+        import ctypes.util
+        if ctypes.util.find_library('PCANBasic') or \
+                os.path.exists(os.path.join(os.environ.get('SystemRoot', r'C:\Windows'),
+                                            'System32', 'PCANBasic.dll')):
+            _add('PCAN_USBBUS1', 'PEAK PCAN-USB', 'pcan', 'PCAN_USBBUS1', 'driver')
 
     return adapters
 
