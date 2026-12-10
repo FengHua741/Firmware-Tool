@@ -84,11 +84,23 @@ let _ws = null;
 let _wsReconnectTimer = null;
 const _wsListeners = {};
 
+// 事件总线：优先 WebSocket，不可用时退到 SSE。
+// Windows 打包产物用 waitress 作为 WSGI 服务器，它不支持 WebSocket 升级
+// （握手直接 500），所以必须有 SSE 这条路，否则通知与烧录结果推送全都收不到。
+let _eventSource = null;
+let _wsAttempts = 0;
+const WS_MAX_ATTEMPTS = 2;
+
 function wsConnect() {
     if (_wsReconnectTimer) { clearTimeout(_wsReconnectTimer); _wsReconnectTimer = null; }
+    if (_eventSource) return;                  // 已经在用 SSE，不再折腾 WebSocket
+    if (_wsAttempts >= WS_MAX_ATTEMPTS) { sseConnect(); return; }
+    _wsAttempts++;
+
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     try {
         _ws = new WebSocket(`${proto}//${location.host}/ws`);
+        _ws.onopen = () => { _wsAttempts = 0; };
         _ws.onmessage = (e) => {
             try {
                 const msg = JSON.parse(e.data);
@@ -96,11 +108,45 @@ function wsConnect() {
             } catch (err) {}
         };
         _ws.onclose = () => {
-            _wsReconnectTimer = setTimeout(wsConnect, 3000);
+            _ws = null;
+            if (_wsAttempts >= WS_MAX_ATTEMPTS) {
+                // 服务器不支持 WebSocket：换 SSE，别无限重连刷控制台
+                sseConnect();
+            } else {
+                _wsReconnectTimer = setTimeout(wsConnect, 3000);
+            }
         };
         _ws.onerror = () => { if (_ws) _ws.close(); };
     } catch (e) {
-        _wsReconnectTimer = setTimeout(wsConnect, 5000);
+        sseConnect();
+    }
+}
+
+// 按后端告知的传输建立事件总线；没告知就先试 WebSocket 再退 SSE
+function connectEventBus(transport) {
+    if (transport === 'sse') {
+        sseConnect();
+    } else {
+        wsConnect();
+    }
+}
+
+function sseConnect() {
+    if (_eventSource) return;
+    try {
+        _eventSource = new EventSource('/api/events');
+        _eventSource.onmessage = (e) => {
+            try {
+                const msg = JSON.parse(e.data);
+                wsDispatch(msg.type, msg.data);
+            } catch (err) {}
+        };
+        _eventSource.onerror = () => {
+            // EventSource 自带重连；连不上就靠页面切换时的主动拉取兜底
+            console.debug('事件流中断，等待自动重连');
+        };
+    } catch (e) {
+        console.debug('事件流不可用，改为按需拉取:', e);
     }
 }
 
@@ -1344,7 +1390,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         await Features.load();
         Features.applyToDOM();
     }
-    wsConnect();
+    // 后端会告知该用哪条事件传输（waitress 不支持 WebSocket）
+    connectEventBus(Features.state.event_transport);
     // 服务重绑（局域网开关切换）后提示新地址
     wsOn('server_rebound', (snapshot) => {
         renderServerAddresses(snapshot);

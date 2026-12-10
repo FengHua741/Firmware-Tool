@@ -47,9 +47,13 @@ def get_features():
     前端在启动与模式切换后各取一次，按结果隐藏侧边栏入口和页面内的卡片，
     保证本地模式只暴露 R2 规定的四项能力，不留死链和空白面板。
     """
+    from server_control import event_transport
+
     state = feature_flags.feature_state(config)
     state['success'] = True
     state['removed_in_local'] = sorted(feature_flags.LOCAL_MODE_REMOVED_FEATURES)
+    # 顺带告知事件总线该用哪条传输，省掉前端盲试 WebSocket 的那轮失败
+    state['event_transport'] = event_transport()
     return jsonify(state)
 
 

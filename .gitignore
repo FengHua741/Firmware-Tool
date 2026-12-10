@@ -65,3 +65,7 @@ build/
 # 随包外部工具（由 scripts/fetch_tools.ps1 下载，不入库）
 tools/*
 !tools/README.md
+
+# 随包前端资源（由 scripts/fetch_tools.ps1 下载，不入库）
+static/vendor/*
+!static/vendor/README.md

@@ -109,6 +109,38 @@ if (-not $SkipKatapult) {
     }
 }
 
+# ------------------------------------------------------- Font Awesome（离线图标）
+$VendorDir = Join-Path $ProjectRoot 'static\vendor\fontawesome'
+$FaVersion = '6.4.0'
+$FaUrl = "https://github.com/FortAwesome/Font-Awesome/releases/download/$FaVersion/fontawesome-free-$FaVersion-web.zip"
+$faCss = Join-Path $VendorDir 'css\all.min.css'
+
+if ((Test-Path $faCss) -and -not $Force) {
+    Write-Ok "Font Awesome 已存在：$VendorDir"
+} else {
+    Write-Step "下载 Font Awesome $FaVersion（让离线环境也能显示图标）"
+    $zip = Join-Path $env:TEMP "fontawesome-$FaVersion.zip"
+    $tmp = Join-Path $env:TEMP "fontawesome-$FaVersion"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $FaUrl -OutFile $zip -UseBasicParsing
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $root = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+        if (-not $root) { throw '压缩包结构异常' }
+        New-Item -ItemType Directory -Force -Path $VendorDir | Out-Null
+        Copy-Item (Join-Path $root.FullName 'css') $VendorDir -Recurse -Force
+        Copy-Item (Join-Path $root.FullName 'webfonts') $VendorDir -Recurse -Force
+        Write-Ok "Font Awesome 已就位：$VendorDir"
+    } catch {
+        Write-Warn "下载 Font Awesome 失败：$($_.Exception.Message)"
+        Write-Warn '页面会自动回退到 cdnjs；离线环境下图标将不显示（不影响功能）'
+    } finally {
+        if (Test-Path $zip) { Remove-Item -Force $zip -ErrorAction SilentlyContinue }
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
+}
+
 Write-Host ''
 Write-Host "tools 目录内容：" -ForegroundColor Cyan
 Get-ChildItem $ToolsDir -ErrorAction SilentlyContinue |

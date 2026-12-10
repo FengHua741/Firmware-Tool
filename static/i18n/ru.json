@@ -46,6 +46,7 @@
   "card.can_bus": "Шина CAN",
   "card.compile_config": "🔧 Параметры сборки",
   "card.flash_firmware": "💾 Прошивка",
+  "card.bl_flash": "Прошивка загрузчика (BL)",
   "card.select_board": "📋 Выбор конфигурации платы",
   "card.update_config_list": "📋 Конфигурации обновления",
   "card.batch_ops": "⚡ Пакетные действия",

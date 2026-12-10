@@ -1001,3 +1001,117 @@ class FrontendWiringTests(unittest.TestCase):
     def test_environment_self_check_is_wired(self):
         self.assertIn('id="environmentInfo"', self.html)
         self.assertIn('/api/environment', self.app_js)
+
+
+# ==================== 事件总线（SSE 回退） ====================
+
+class EventBusTests(unittest.TestCase):
+    """waitress 不支持 WebSocket，必须有 SSE 这条路，否则推送全丢。"""
+
+    def setUp(self):
+        import websocket_manager
+        self.bus = websocket_manager
+        with self.bus._sse_lock:
+            self.bus._sse_subscribers.clear()
+
+    def tearDown(self):
+        with self.bus._sse_lock:
+            self.bus._sse_subscribers.clear()
+
+    def test_sse_response_has_no_hop_by_hop_headers(self):
+        """Connection 是 PEP 3333 的 hop-by-hop 头，设置它会让 waitress 直接 500。"""
+        import inspect
+        source = inspect.getsource(self.bus.sse_events)
+        self.assertNotIn("'Connection'", source)
+        self.assertIn('text/event-stream', source)
+
+    def test_broadcast_reaches_sse_subscribers(self):
+        import queue
+        subscriber = queue.Queue(maxsize=self.bus.SSE_QUEUE_MAXSIZE)
+        with self.bus._sse_lock:
+            self.bus._sse_subscribers.append(subscriber)
+        self.bus.broadcast('flash_complete', {'message': 'ok'})
+        payload = json.loads(subscriber.get(timeout=2))
+        self.assertEqual(payload['type'], 'flash_complete')
+        self.assertEqual(payload['data']['message'], 'ok')
+
+    def test_slow_subscriber_drops_oldest_instead_of_blocking(self):
+        import queue
+        subscriber = queue.Queue(maxsize=2)
+        with self.bus._sse_lock:
+            self.bus._sse_subscribers.append(subscriber)
+        for index in range(5):
+            self.bus.broadcast('notification', {'n': index})
+        # 队列不会被撑爆，且留下的是最新的事件
+        self.assertEqual(subscriber.qsize(), 2)
+        newest = json.loads(subscriber.get_nowait())
+        self.assertGreaterEqual(newest['data']['n'], 3)
+
+    def test_broadcast_survives_dead_subscriber(self):
+        class _Dead:
+            def put_nowait(self, _msg):
+                raise RuntimeError('boom')
+        with self.bus._sse_lock:
+            self.bus._sse_subscribers.append(_Dead())
+        # 不应抛异常：一个坏订阅者不能影响其他订阅者与调用方
+        self.bus.broadcast('notification', {'n': 1})
+
+    def test_sse_endpoint_is_exempt_from_csrf_header_check(self):
+        """EventSource 不能带自定义请求头，否则会被 CSRF 校验拦成 401。"""
+        import inspect
+        import shared
+        source = inspect.getsource(shared.require_api_token)
+        self.assertIn("/api/events", source)
+
+    def test_waitress_controller_declares_sse_transport(self):
+        import server_control
+        original = server_control.WEBSOCKET_SUPPORTED
+        try:
+            server_control.WEBSOCKET_SUPPORTED = False
+            self.assertEqual(server_control.event_transport(), 'sse')
+            server_control.WEBSOCKET_SUPPORTED = True
+            self.assertEqual(server_control.event_transport(), 'websocket')
+        finally:
+            server_control.WEBSOCKET_SUPPORTED = original
+
+
+class LauncherResilienceTests(unittest.TestCase):
+    def test_controller_exposes_rebinding_state(self):
+        """切换局域网开关时 is_running() 会短暂为 False，
+        启动器必须据此区分「正在重绑」与「服务真的停了」，否则会误退出。"""
+        controller = server_control.ServerController(app=None)
+        self.assertFalse(controller.is_rebinding)
+        controller._rebinding = True
+        self.assertTrue(controller.is_rebinding)
+
+    def test_launcher_tolerates_transient_downtime(self):
+        launcher_source = (ROOT / 'launcher.py').read_text(encoding='utf-8')
+        self.assertIn('controller.is_rebinding', launcher_source)
+        self.assertIn('missing_checks', launcher_source)
+
+    def test_launcher_does_not_persist_shifted_port(self):
+        """端口让位是临时的，不该改写用户配置的首选端口。"""
+        launcher_source = (ROOT / 'launcher.py').read_text(encoding='utf-8')
+        self.assertIn('shared.PORT = port', launcher_source)
+        self.assertNotIn("config['port'] = port", launcher_source)
+
+
+class OfflineAssetTests(unittest.TestCase):
+    def test_icon_font_prefers_bundled_copy_with_cdn_fallback(self):
+        html = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('/static/vendor/fontawesome/css/all.min.css', html)
+        self.assertIn('onerror=', html)
+        self.assertIn('cdnjs.cloudflare.com', html)
+
+    def test_feature_hidden_class_overrides_display(self):
+        """靠 hidden 属性不够：.nav-item 的 display:flex 会盖掉它。"""
+        css = (ROOT / 'static' / 'css' / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('.feature-hidden', css)
+        self.assertIn('display: none !important', css)
+        features_js = (ROOT / 'static' / 'js' / 'features.js').read_text(encoding='utf-8')
+        self.assertIn("classList.toggle('feature-hidden', !ok)", features_js)
+
+    def test_firmware_page_waits_for_feature_flags(self):
+        js = (ROOT / 'static' / 'js' / 'firmware-compile.js').read_text(encoding='utf-8')
+        self.assertIn('await Features.load()', js)
+        self.assertIn("Features.enabled('firmware_compile')", js)

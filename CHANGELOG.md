@@ -162,6 +162,31 @@
   而解包目录是临时目录、进程退出即消失 —— **等于配置从来没保存上**。
 * 缺少 `platformdirs` 等隐式依赖，产物启动即崩在 `pyi_rth_pkgres`。
 
+#### 浏览器实测发现的缺陷
+
+用无头浏览器实际渲染页面后发现：
+
+* 侧边栏里被裁剪的入口**根本没有隐藏** —— `features.js` 设的是 `hidden` 属性，
+  而 `.nav-item { display: flex }` 盖掉了浏览器默认的 `[hidden]{display:none}`。
+  改为同时打上带 `!important` 的 `.feature-hidden` 类。
+* `initFirmwarePage()` 由 `firmware-compile.js` 自己的 `DOMContentLoaded` 触发，
+  会早于 `app.js` 里的 `await Features.load()` 完成，此时 `Features.enabled()`
+  乐观返回 `true`，于是去打已被裁剪的编译接口。改为初始化时先 `await Features.load()`，
+  并且只在固件页确实是当前页时才预初始化。
+* 换成 waitress 后 **WebSocket 握手直接 500** —— waitress 不支持协议升级，
+  通知与烧录结果推送全部收不到，且前端会无限重连刷控制台。
+  新增 SSE 事件流 `/api/events` 作为传输，由后端在 `/api/features` 里告知
+  该用哪条，前端不再盲试。
+* SSE 响应设了 `Connection: keep-alive`，这是 PEP 3333 的 hop-by-hop 头，
+  WSGI 应用不允许设置，waitress 直接 `AssertionError` → 500。
+* EventSource 无法携带自定义请求头，`/api/events` 被 CSRF 校验拦成 401。
+  该端点只读且自己做同源校验，已豁免 CSRF 头要求。
+* **切换「局域网访问」开关会让程序退出** —— 重绑期间 `is_running()` 短暂为
+  `False`，启动器的看护循环把它当成「服务已停止」。改为区分重绑状态，
+  并要求连续 3 秒确实没在跑才退出。
+* 图标字体只从 cdnjs 加载，离线的车间电脑显示不出图标。改为优先用随包副本
+  `static/vendor/fontawesome/`，加载失败才回退 CDN。
+
 #### 测试发现的缺陷
 
 * `local_backend.find_serial_by_identity()` 用 `lstrip('0x')` 会把 `'0483'`

@@ -344,7 +344,13 @@ def require_api_token():
     无需任何手动配置；仅当用户自愿在 config.json 配置 api_token 后，
     远程（非回环）访问才强制要求 X-API-Token 请求头。
     """
-    if request.method == 'OPTIONS' or request.path == '/' or request.path.startswith('/static/'):
+    # SSE 事件流用 EventSource 建立，浏览器不允许它带自定义请求头，
+    # 因此无法携带 X-CSRF-Token。该端点是只读的、且自己做同源校验，
+    # 跨源页面也拿不到它（EventSource 受 CORS 限制而我们不发 CORS 头），
+    # 所以这里豁免它的 CSRF 头要求。
+    if (request.method == 'OPTIONS' or request.path == '/'
+            or request.path.startswith('/static/')
+            or request.path == '/api/events'):
         return None
     if not request.path.startswith('/api/'):
         return None

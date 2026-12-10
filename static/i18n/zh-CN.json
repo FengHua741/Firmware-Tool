@@ -46,6 +46,7 @@
   "card.can_bus": "CAN 总线",
   "card.compile_config": "🔧 编译配置",
   "card.flash_firmware": "💾 烧录固件",
+  "card.bl_flash": "BL (Bootloader) 烧录选项",
   "card.select_board": "📋 选择主板配置",
   "card.update_config_list": "📋 固件更新配置列表",
   "card.batch_ops": "⚡ 批量操作",

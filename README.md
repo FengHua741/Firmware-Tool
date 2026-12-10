@@ -319,6 +319,17 @@ Windows 原生没有 arm-none-eabi 工具链，本地模式默认不提供编译
 不需要。按「保留天数 / 最多条数」自动淘汰，默认 30 天 / 500 条，
 可在「系统设置 → 通知清理」里改。
 
+**图标显示不出来（方框或空白）**
+图标字体优先用随包副本 `static/vendor/fontawesome/`，没有副本时才回退到
+cdnjs —— 离线的车间电脑就会显示不出图标（**功能不受影响**）。
+打包前跑一次 `scripts\fetch_tools.ps1` 即可把副本带上，详见
+[`static/vendor/README.md`](static/vendor/README.md)。
+
+**通知/烧录结果有时不会自动弹出**
+事件总线优先用 WebSocket，但打包产物用的 waitress 不支持 WebSocket 升级，
+此时自动改用 SSE（`/api/events`），两者都走不通时退化为「切换页面时主动拉取」。
+后端会在 `/api/features` 里告知该用哪条传输，前端不会盲试。
+
 **日志在哪**
 `%LOCALAPPDATA%\Firmware-Tool\logs\firmware-tool.log`（滚动保留 4 份）。
 

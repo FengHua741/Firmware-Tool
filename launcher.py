@@ -252,9 +252,16 @@ def main(argv=None):
             waiter.start()
             icon.run()
         else:
+            # 切换「局域网访问」时服务会原地重绑，期间 is_running() 短暂为 False。
+            # 必须排除这种情况，否则用户一拨开关程序就退出了。
+            missing_checks = 0
             while not stop_event.is_set():
                 stop_event.wait(0.5)
-                if not controller.is_running():
+                if controller.is_running() or controller.is_rebinding:
+                    missing_checks = 0
+                    continue
+                missing_checks += 1
+                if missing_checks >= 6:      # 连续 3 秒确实没在跑
                     print('Web 服务已停止')
                     break
     except KeyboardInterrupt:

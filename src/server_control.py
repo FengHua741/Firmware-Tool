@@ -24,6 +24,16 @@ logger = logging.getLogger(__name__)
 LOOPBACK_HOST = '127.0.0.1'
 ALL_INTERFACES = '0.0.0.0'
 
+# waitress 不支持 WebSocket 协议升级（握手会 500）。由本模块接管服务时，
+# 把可用的事件传输标记成 SSE，前端据此直接走 SSE，不去盲试 WebSocket
+# 而在控制台刷一串握手失败。
+WEBSOCKET_SUPPORTED = True
+
+
+def event_transport():
+    """当前可用的事件总线传输：'websocket' 或 'sse'。"""
+    return 'websocket' if WEBSOCKET_SUPPORTED else 'sse'
+
 # 端口让位：从配置端口开始往后找这么多个
 PORT_SCAN_RANGE = 25
 
@@ -133,6 +143,15 @@ class ServerController:
     def is_running(self):
         return bool(self._thread and self._thread.is_alive())
 
+    @property
+    def is_rebinding(self):
+        """是否正在重绑监听地址（切换局域网开关的瞬间）。
+
+        这段时间里 is_running() 会短暂为 False —— 启动器必须据此区分
+        「正在重绑」和「服务真的停了」，否则一切换开关程序就退出了。
+        """
+        return self._rebinding
+
     def addresses(self):
         """本机地址 + 局域网地址。局域网开关关闭时 ``lan`` 为空列表。"""
         local_url = f'http://{LOOPBACK_HOST}:{self._port}'
@@ -164,6 +183,8 @@ class ServerController:
     # ---- 启停 ----
 
     def _create_server(self, host, port):
+        global WEBSOCKET_SUPPORTED
+        WEBSOCKET_SUPPORTED = False   # 走 waitress，事件总线用 SSE
         from waitress import create_server
         return create_server(self._app, host=host, port=port,
                              threads=self._threads,

@@ -88,6 +88,10 @@ async function initFirmwarePage() {
     if (_firmwarePageInitialized) return;
     if (_firmwarePageInitPromise) return _firmwarePageInitPromise;
     _firmwarePageInitPromise = (async () => {
+        // 必须先等功能开关就位：各脚本的 DOMContentLoaded 按注册顺序同步执行，
+        // 本函数可能早于 app.js 里的 await Features.load() 完成就被调用，
+        // 那时 Features.enabled() 会乐观地返回 true，于是去打已被裁剪的接口。
+        if (typeof Features !== 'undefined') await Features.load();
         // 本地模式裁剪掉编译能力时，跳过编译相关初始化（否则会打到 409 接口上）
         const canCompile = typeof Features === 'undefined' || Features.enabled('firmware_compile');
         if (canCompile) {
@@ -3679,7 +3683,10 @@ function formatCompileBlOffset(offset, mcuId) {
 
 // 页面加载时初始化
 document.addEventListener('DOMContentLoaded', () => {
-    if (document.getElementById('page-firmware')) {
+    // 只在固件页就是当前页时初始化。其余情况由 app.js 的 switchPage 触发，
+    // 避免启动时就去打一轮用不到的接口。
+    const page = document.getElementById('page-firmware');
+    if (page && page.classList.contains('active')) {
         initFirmwarePage();
     }
 });

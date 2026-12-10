@@ -46,6 +46,7 @@
   "card.can_bus": "CAN Bus",
   "card.compile_config": "🔧 Build Options",
   "card.flash_firmware": "💾 Flash Firmware",
+  "card.bl_flash": "Bootloader (BL) Flashing",
   "card.select_board": "📋 Select Board Config",
   "card.update_config_list": "📋 Update Configurations",
   "card.batch_ops": "⚡ Batch Actions",

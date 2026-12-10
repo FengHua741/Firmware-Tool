@@ -1868,3 +1868,13 @@ body {
 [data-theme="dark"] .can-topology-empty {
     color: var(--text-secondary);
 }
+
+/* ==================== 功能开关（R2） ====================
+   本地模式裁剪掉的模块要彻底隐藏，不留死链与空白面板。
+
+   注意不能只依赖 hidden 属性：.nav-item 等元素带 display:flex，
+   会盖掉浏览器默认的 [hidden]{display:none}，结果入口照样显示。
+   这里用一个带 !important 的类，由 features.js 一并打上。 */
+.feature-hidden {
+    display: none !important;
+}

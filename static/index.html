@@ -5,10 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Firmware-Tool - 固件工具</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%A7%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="/static/css/style.css?v=20260605c">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261210a">
     <link rel="stylesheet" href="/static/css/config-manager.css?v=20260320f">
     <link rel="stylesheet" href="/static/css/tools-pages.css?v=20260704a">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- 图标字体：优先用随包副本（离线可用），没有副本时回退到 CDN。
+         副本由 scripts/fetch_tools.ps1 下载到 static/vendor/fontawesome/。 -->
+    <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css"
+          onerror="this.onerror=null;this.href='https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css';">
 </head>
 <body>
     <div class="app-container">
@@ -437,7 +440,7 @@
                 <!-- BL 烧录区域（可展开） -->
                 <div class="expandable-section" data-feature="firmware_flash">
                     <div class="expandable-header" onclick="toggleBlFlashSection()">
-                        <span>🔥 BL (Bootloader) 烧录选项</span>
+                        <span>🔥 <span data-i18n="card.bl_flash">BL (Bootloader) 烧录选项</span></span>
                         <span id="blFlashToggle">▼</span>
                     </div>
                     <div id="blFlashSection" class="expandable-content" style="display:none;">
