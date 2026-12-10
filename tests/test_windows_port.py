@@ -1096,6 +1096,26 @@ class LauncherResilienceTests(unittest.TestCase):
         self.assertNotIn("config['port'] = port", launcher_source)
 
 
+class LocalEnvironmentTestEndpointTests(unittest.TestCase):
+    """Windows 本地模式下的「测试连接」不应去跑 systemctl / uname。"""
+
+    def test_windows_branch_skips_systemd_and_uname(self):
+        import inspect
+        import routes_settings
+        source = inspect.getsource(routes_settings.test_local_connection)
+        windows_branches = source.count('IS_WINDOWS')
+        self.assertGreaterEqual(windows_branches, 3,
+                                'Klipper 路径/服务/系统内核三处都要有 Windows 分支')
+        self.assertIn('Windows 本机不托管 Klipper 服务', source)
+
+    def test_missing_klipper_is_not_fatal_on_windows(self):
+        """本地模式的四项能力都不依赖本机 Klipper 源码。"""
+        import inspect
+        import routes_settings
+        source = inspect.getsource(routes_settings.test_local_connection)
+        self.assertIn("本地烧录与配置生成器不需要", source)
+
+
 class OfflineAssetTests(unittest.TestCase):
     def test_icon_font_prefers_bundled_copy_with_cdn_fallback(self):
         html = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')

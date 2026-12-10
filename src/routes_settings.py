@@ -269,22 +269,31 @@ def test_local_connection():
         all_ok = True
 
         # 1. 检查 Klipper 路径
+        # Windows 本地模式不需要本机有 Klipper 源码：那四项能力都不依赖它，
+        # 缺失只作提示，不判为失败（否则用户一进来就看到一个红叉）。
         klipper_path = expand_klipper_path(config.get('klipper_path', '~/klipper'))
         if os.path.isdir(klipper_path):
             checks.append({'name': 'Klipper 路径', 'status': 'ok', 'detail': klipper_path})
+        elif IS_WINDOWS:
+            checks.append({'name': 'Klipper 路径', 'status': 'warn',
+                           'detail': f'{klipper_path} 不存在（本地烧录与配置生成器不需要）'})
         else:
             checks.append({'name': 'Klipper 路径', 'status': 'fail', 'detail': f'{klipper_path} 不存在'})
             all_ok = False
 
-        # 2. 检查 Klipper 服务状态
-        try:
-            r = run_cmd(['systemctl', 'is-active', 'klipper'], capture_output=True, text=True, timeout=5)
-            if r.returncode == 0:
-                checks.append({'name': 'Klipper 服务', 'status': 'ok', 'detail': '运行中'})
-            else:
-                checks.append({'name': 'Klipper 服务', 'status': 'warn', 'detail': '未运行'})
-        except Exception:
-            checks.append({'name': 'Klipper 服务', 'status': 'warn', 'detail': '无法检测'})
+        # 2. 检查 Klipper 服务状态（Windows 没有 systemd，跳过）
+        if IS_WINDOWS:
+            checks.append({'name': 'Klipper 服务', 'status': 'ok',
+                           'detail': 'Windows 本机不托管 Klipper 服务'})
+        else:
+            try:
+                r = run_cmd(['systemctl', 'is-active', 'klipper'], capture_output=True, text=True, timeout=5)
+                if r.returncode == 0:
+                    checks.append({'name': 'Klipper 服务', 'status': 'ok', 'detail': '运行中'})
+                else:
+                    checks.append({'name': 'Klipper 服务', 'status': 'warn', 'detail': '未运行'})
+            except Exception:
+                checks.append({'name': 'Klipper 服务', 'status': 'warn', 'detail': '无法检测'})
 
         # 3. 检查 Katapult 路径（可选）
         katapult_path = expand_klipper_path(config.get('katapult_path', '~/katapult'))
@@ -293,10 +302,14 @@ def test_local_connection():
         else:
             checks.append({'name': 'Katapult 路径', 'status': 'warn', 'detail': f'{katapult_path} 不存在（可选）'})
 
-        # 4. 系统信息
+        # 4. 系统信息（Windows 没有 uname）
         try:
-            r = run_cmd(['uname', '-r'], capture_output=True, text=True, timeout=5)
-            kernel = r.stdout.strip() if r.returncode == 0 else '未知'
+            if IS_WINDOWS:
+                import platform as _platform
+                kernel = f'{_platform.system()} {_platform.release()} ({_platform.machine()})'
+            else:
+                r = run_cmd(['uname', '-r'], capture_output=True, text=True, timeout=5)
+                kernel = r.stdout.strip() if r.returncode == 0 else '未知'
             checks.append({'name': '系统内核', 'status': 'ok', 'detail': kernel})
         except Exception:
             checks.append({'name': '系统内核', 'status': 'ok', 'detail': '未知'})
