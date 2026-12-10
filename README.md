@@ -1,48 +1,463 @@
-# Firmware-Tool
+# Firmware-Tool（Windows 版）
 
-Klipper 固件编译与烧录工具，提供 Web 界面管理 3D 打印机主板固件。支持本地与 SSH 远程执行，可在远程设备上直接编译和烧录固件。
+Klipper 固件的**编译 + 烧录 + 板卡配置生成**工具，Web 界面操作。
+
+本版本在原 Linux 版基础上迁移到 **Windows 10/11 x64**，同时保留两种运行模式：
+
+* **本地模式** —— 在这台 Windows 上直接操作设备。按需求裁剪为四项能力：
+  DFU 烧录、设备搜索（CAN UUID / USB ID）、固件烧录（含烧写后回读校验）、配置生成器。
+* **远程 / SSH 模式** —— 通过 SSH 连到 Linux 构建机执行编译与烧录，**功能与行为和原 Linux 版一致**。
+
+两种模式共用同一套代码，靠功能开关隔离；本次改造没有改动远程模式的既有能力。
+
+---
 
 ## 目录
 
-- [功能特性](#功能特性)
+- [快速开始](#快速开始)
 - [环境要求](#环境要求)
-- [运行模式](#运行模式)
-- [安装方法](#安装方法)
-- [服务管理](#服务管理)
-- [访问 Web 界面](#访问-web-界面)
-- [运行时文件](#运行时文件)
-- [数据维护](#数据维护)
-- [烧录模式速查](#烧录模式速查)
-- [路径访问限制](#路径访问限制)
-- [项目结构](#项目结构)
-- [主要 API](#主要-api)
-- [API 使用约定](#api-使用约定)
+- [运行模式与功能范围](#运行模式与功能范围)
+- [局域网访问](#局域网访问)
+- [打包分发](#打包分发)
+- [数据与文件位置](#数据与文件位置)
+- [凭据存放与清理](#凭据存放与清理)
+- [多语言](#多语言)
 - [常见问题](#常见问题)
-- [技术栈](#技术栈)
+- [Linux 服务器部署（远程模式的被控端 / 原有部署方式）](#linux-服务器部署远程模式的被控端--原有部署方式)
+- [开发](#开发)
+- [关键决策与取舍](#关键决策与取舍)
+- [完整功能清单](#完整功能清单)
+- [参考资料](#参考资料)
+- [数据维护](#数据维护) · [烧录模式速查](#烧录模式速查) · [路径访问限制](#路径访问限制) · [项目结构](#项目结构) · [主要 API](#主要-api) · [远程模式与 Linux 侧排查](#远程模式与-linux-侧排查)
 
-## 功能特性
+---
 
-### 系统资源监控
+## 快速开始
+
+### 用打包产物（面向最终用户，**不需要装 Python**）
+
+1. 解压拿到的 `Firmware-Tool-<版本>-win64.zip`；
+2. 双击 `Firmware-Tool.exe`；
+3. 浏览器会自动打开页面；控制台窗口里显示「本机地址」和「局域网地址」。
+
+关闭控制台窗口即退出服务。装了托盘依赖时还会有托盘图标（打开页面 / 复制地址 /
+局域网开关 / 退出）。
+
+### 从源码运行（面向开发与自行打包）
+
+```powershell
+git clone https://github.com/FengHua741/Firmware-Tool.git
+cd Firmware-Tool
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+pip install -r requirements-windows.txt
+
+python launcher.py
+```
+
+`launcher.py` 的可用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--port 8080` | 指定首选端口（被占用会自动让位） |
+| `--lan` / `--no-lan` | 本次启动强制开启 / 关闭局域网访问 |
+| `--no-browser` | 不自动打开浏览器 |
+| `--no-tray` | 不使用托盘图标，只用控制台 |
+
+> `python src/app.py` 也能起服务，但它是调试入口，没有自动开浏览器与托盘。
+
+---
+
+## 环境要求
+
+### 运行打包产物
+
+* Windows 10 1809 或更高 / Windows 11，x64
+* 不需要 Python、不需要管理员权限（下面两种情况除外）
+
+需要额外准备的情况：
+
+| 要用的功能 | 额外要求 |
+|---|---|
+| DFU 烧录（STM32 / GD32 / APM32） | 给 DFU 设备安装 WinUSB 驱动，推荐用 [Zadig](https://zadig.akeo.ie/) |
+| CAN UUID 搜索 / CAN 烧录 | 一个 USB-CAN 适配器（candleLight / CANable / PCAN 等）及其驱动 |
+| Katapult / CAN 烧录 | Katapult 源码（随包携带，或在「路径设置」里指向已有目录） |
+| 本地编译固件 | `make` + `arm-none-eabi-gcc`（见下文「关键决策」） |
+
+### 从源码运行 / 打包
+
+* Python 3.10 及以上（x64）
+* `requirements.txt` + `requirements-windows.txt`
+* 打包还需要 PyInstaller（打包脚本会自动装到独立虚拟环境里）
+
+---
+
+## 运行模式与功能范围
+
+在「系统设置 → 连接模式」切换。
+
+### 本地模式（Windows 单机）
+
+只保留四项能力：
+
+| 能力 | 说明 |
+|---|---|
+| **DFU 烧录** | 优先用随包 `dfu-util`；没有时自动退回内置 DfuSe 实现（`src/dfu_backend.py`） |
+| **设备搜索** | CAN 设备 UUID 扫描、USB ID 搜索、串口设备识别 |
+| **固件烧录** | DFU / Katapult(USB) / CAN / UF2；**烧写后回读校验** |
+| **配置生成器** | 板卡配置、引脚映射、接口热区，功能完整 |
+
+其余模块（系统资源监控、服务启停、摄像头、备份恢复、CAN 接口配置、固件批量更新、
+板卡配置管理）在本地模式下**隐藏**，对应接口返回 `409 feature_disabled`，
+页面不会留下点进去报错的入口。
+
+想临时打开某个被裁剪的模块，可在 `data/config.json` 里写：
+
+```json
+{ "local_features": { "backup_restore": true } }
+```
+
+### 远程 / SSH 模式
+
+保留全部原有能力，编译与烧录都在远端 Linux 执行，行为与原 Linux 版一致。
+连接成功后会自动识别 FlyOS-Fast 并启用对应路径与烧录逻辑。
+
+### 回读校验怎么做的
+
+| 烧录方式 | 校验方式 |
+|---|---|
+| DFU | 把写入区间整段回读，与源文件**逐字节**比对，并给出两边的 SHA-256；不一致判为失败 |
+| Katapult（USB / CAN） | Katapult 的 `flashtool.py` 自身按块回读并比对校验和，界面会显式报告校验结论 |
+| UF2 | 设备收到完整 UF2 后自行校验并重启，以「盘符消失」作为写入完成的判据 |
+
+需要跳过校验时，烧录请求里带 `skip_verify: true`。
+
+---
+
+## 局域网访问
+
+一个开关控制，位置在「系统设置 → 访问方式 → 局域网访问」。
+
+| 状态 | 监听地址 | 效果 |
+|---|---|---|
+| **关闭（默认）** | `127.0.0.1` | 只有本机能访问 |
+| 打开 | `0.0.0.0` | 同一局域网的手机、同事电脑都能访问 |
+
+* 切换**立即生效**，服务原地重绑监听地址，不需要重启程序；
+* 按需求**不做登录认证**，因此请只在可信网络里打开；
+* 打开后页面与控制台都会列出可用的局域网地址。
+
+> 若确实要暴露到不可信网络，请在 `data/config.json` 里配置 `api_token`，
+> 之后远程访问需在请求头携带 `X-API-Token`。
+
+### 端口
+
+默认 `9999`。端口被占用时**自动改用下一个空闲端口**，不会启动失败；
+实际地址见控制台窗口与「系统设置 → 访问方式」。
+
+自动让位用的是临时端口，**不会改写**你在配置里设定的首选端口 ——
+下次启动若首选端口空出来了，会回到首选端口。
+
+---
+
+## 打包分发
+
+在 Windows 上执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 -Zip
+```
+
+脚本依次完成：检查 Python → 建独立虚拟环境 `.venv-build` → 安装依赖与 PyInstaller →
+下载随包外部工具 → 跑测试与语言包校验 → PyInstaller 打包 → 产出
+`dist\Firmware-Tool\`（免安装绿色目录）与 `dist\Firmware-Tool-<版本>-win64.zip`。
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `-Zip` | 额外产出 zip |
+| `-Clean` | 打包前清掉 `build/` 与 `dist/` |
+| `-SkipTests` | 跳过测试 |
+| `-SkipTools` | 跳过下载外部工具（DFU 会退回内置实现） |
+
+外部工具（`dfu-util`、`libusb-1.0.dll`、Katapult）因许可与体积原因不入库，
+由 `scripts\fetch_tools.ps1` 下载到 `tools\`，详见 [`tools/README.md`](tools/README.md)。
+
+产物目录里会自动附一份 `使用说明.txt`，可直接随 zip 发给最终用户。
+
+---
+
+## 数据与文件位置
+
+**只读资源**（随程序分发）和**可写数据**（用户自己的）分开放，
+这样升级时直接覆盖程序目录就行，配置不会丢。
+
+| 内容 | 源码运行 | 打包运行 |
+|---|---|---|
+| 静态资源、板卡数据、机型预设 | `<仓库>/static`、`<仓库>/data`、`<仓库>/board_configs` | 程序目录内（只读） |
+| 运行配置 `config.json` | `<仓库>/data/config.json` | `%LOCALAPPDATA%\Firmware-Tool\data\config.json` |
+| 通知、备份、编译历史、上传的 BL 文件 | `<仓库>/data/...` | `%LOCALAPPDATA%\Firmware-Tool\data\...` |
+| 日志 | `~/.firmware-tool/logs/firmware-tool.log` | `%LOCALAPPDATA%\Firmware-Tool\logs\firmware-tool.log`（滚动，2 MB × 4） |
+| SSH 凭据与 `known_hosts` | `~/.firmware-tool/credentials/` | `%LOCALAPPDATA%\Firmware-Tool\credentials\` |
+| Kconfig 缓存 | `~/.firmware-tool/cache/kconfig/` | `%LOCALAPPDATA%\Firmware-Tool\cache\kconfig\` |
+
+> 源码运行时 `config.json` 仍在 `<仓库>/data/` 下 —— **Linux 服务器上的现有行为没有变化**。
+
+想把全部数据放到程序旁边（真正的便携模式），设环境变量
+`FIRMWARE_TOOL_DATA_DIR=.\data` 后再启动。
+
+**卸载**：删掉程序目录即可；要同时清掉个人数据，再删
+`%LOCALAPPDATA%\Firmware-Tool`。
+
+---
+
+## 凭据存放与清理
+
+| 平台 | 保护方式 | 位置 |
+|---|---|---|
+| Windows | **DPAPI**（绑定当前 Windows 用户账户，别的账户解不开） | `%LOCALAPPDATA%\Firmware-Tool\credentials\ssh_credentials.dpapi` |
+| Linux / macOS | Fernet 对称加密，密钥文件权限 600 | `~/.firmware-tool/credentials/ssh_credentials.enc`（密钥同目录 `ssh_key`） |
+
+* **不会**留下明文密码文件；历史版本遗留的明文文件会在首次保存时被清掉。
+* 位置与保护方式在「系统设置 → SSH 凭据与主机密钥」里直接显示，不用翻文档。
+* 清理方式有两种：
+  * 「一键重置该设备连接凭据」—— 只清这台设备的主机密钥与已保存密码；
+  * 「清除主机密钥」—— 清掉整份 `known_hosts`。
+
+### 设备刷机后连不上怎么办
+
+设备重刷系统后 SSH 主机密钥必然变化。本版本的处理是：
+
+1. **自动**更新该设备的密钥记录并继续连接，不阻断、不要求交互确认
+   （旧密钥留一份 `known_hosts.bak` 便于回查）；
+2. 同时在页面与日志提示「该设备密钥已变化（疑似重刷系统）」；
+3. 万一仍连不上，点「一键重置该设备连接凭据」，重填密码即可
+   —— **全程不需要手工编辑任何文件**。
+
+不想要自动接管的话，在 `data/config.json` 里设 `"auto_trust_host_key": false`，
+退回手动确认。
+
+### 连接失败会分类提示
+
+不再统一报「连接失败」。失败原因分为：主机密钥不匹配、密码错误、目标不可达、
+端口不通、连接超时、握手超时、对端不是 SSH 服务、本工具侧繁忙、冷却保护中。
+每一类都给出对应的处置建议。
+
+---
+
+## 多语言
+
+中文（简体）/ English / Русский，采用语言包机制。
+
+* 切换位置：「系统设置 → 语言」；选择写入 `localStorage`，**刷新后保持**；
+* 同时同步给后端，API 返回的提示信息、启动器控制台文案、托盘菜单一起切换；
+* 语言包在 `static/i18n/<语种>.json`，**前后端共用同一份**；
+* 新增语种：放一个 `<语种>.json` + 在 `src/i18n.py` 的 `SUPPORTED_LANGUAGES`
+  里登记一行，**业务代码不用改**，页面的语言下拉框会自动出现新选项。
+
+校验语言包：
+
+```bash
+python scripts/i18n_check.py          # 检查三语键是否对齐、占位符是否一致
+python scripts/i18n_check.py --scan   # 顺带列出源码里尚未走语言包的硬编码中文
+```
+
+> 当前覆盖范围：本地模式会用到的界面与**全部后端返回的提示信息**已走语言包。
+> 远程模式独有的历史面板（固件批量更新、配置解析器、配置生成器的部分表单文案）
+> 仍是中文直出，`--scan` 会列出具体文件和行数，可按清单继续推进。
+
+---
+
+## 常见问题
+
+**双击后浏览器没打开**
+控制台窗口里有地址，手动复制到浏览器即可。要关掉自动打开，在
+`data/config.json` 里设 `"auto_open_browser": false`。
+
+**提示端口被占用 / 地址和上次不一样**
+属于预期行为：端口冲突时会自动让位，实际地址看控制台窗口。
+
+**局域网里的手机打不开**
+① 确认「局域网访问」开关已打开；② 用控制台显示的局域网地址（不是 `127.0.0.1`）；
+③ 放行 Windows 防火墙对该程序的入站规则；④ 确认手机和电脑在同一网段、
+路由器没开 AP 隔离。
+
+**DFU 设备搜不到 / 烧录报无法访问设备**
+① 用 Zadig 给 DFU 设备装 WinUSB 驱动；② 重新进 DFU 模式（按住 BOOT → 点一下
+RESET → 松开 BOOT）；③ 换短 USB 线、直连主机 USB 口，不要经 HUB 或扩展坞；
+④ 「系统设置 → 运行环境自检」会显示 DFU 后端是否可用。
+
+**CAN 接口下拉框是空的**
+Windows 没有 `ip link` 那种内核 CAN 网卡。需要装 `python-can`（打包产物已内置）
+并接上适配器；candleLight/CANable 会被自动识别，其他适配器可在
+`data/config.json` 里显式声明：
+
+```json
+{ "can_adapters": [
+    { "name": "can0", "bustype": "slcan", "channel": "COM5", "bitrate": 1000000 }
+] }
+```
+
+**串口号（COM 口）每次插拔都变**
+正常现象。本工具按 `VID:PID + 序列号`认板子，COM 号变了也能重新定位。
+
+**本地模式看不到「编译配置」**
+Windows 原生没有 arm-none-eabi 工具链，本地模式默认不提供编译。
+装好 `make` 与 `arm-none-eabi-gcc`（放进 PATH）后重启程序会自动出现；
+或用远程模式连到 Linux 构建机编译。详见「关键决策与取舍」。
+
+**连接模式操作很慢 / 像卡住**
+本版本已消除无限等待，各类异常都会在设定超时内返回明确错误。
+排查方法与实测耗时见 [`docs/R3-连接模式卡住-复现与定位.md`](docs/R3-连接模式卡住-复现与定位.md)，
+可用 `python scripts/soak_test.py --switches 50 --soak-minutes 30` 复跑验收。
+
+**通知越来越多需要手动清理吗**
+不需要。按「保留天数 / 最多条数」自动淘汰，默认 30 天 / 500 条，
+可在「系统设置 → 通知清理」里改。
+
+**日志在哪**
+`%LOCALAPPDATA%\Firmware-Tool\logs\firmware-tool.log`（滚动保留 4 份）。
+
+---
+
+## Linux 服务器部署（远程模式的被控端 / 原有部署方式）
+
+原有的 Linux 部署方式**没有变化**，脚本与 systemd 服务都照旧：
+
+```bash
+git clone https://github.com/FengHua741/Firmware-Tool.git
+cd Firmware-Tool/scripts
+sudo ./install.sh
+```
+
+安装脚本会检测系统类型（FlyOS-Fast / 普通 Linux）、安装依赖、创建 systemd 服务、
+在检测到 Moonraker 时登记到 `moonraker.asvc`。服务管理：
+
+```bash
+sudo systemctl {start|stop|restart|status} firmware-tool
+sudo journalctl -u firmware-tool -f
+```
+
+Linux 上运行时配置仍在 `<仓库>/data/config.json`，`bind_host` 默认 `0.0.0.0`，
+行为与改造前一致。`requirements-windows.txt` 里的依赖是 Windows 本地模式专用的，
+Linux 侧**不需要**安装。
+
+---
+
+## 开发
+
+```bash
+pip install -r requirements.txt -r requirements-windows.txt pytest
+python -m pytest tests -q          # 137 个用例，含 Windows 相关分支（Linux 上也能跑）
+python scripts/i18n_check.py       # 语言包一致性
+python scripts/soak_test.py --switches 50   # 连接层压测
+```
+
+测试里和平台相关的分支都通过打补丁模拟 Windows，不依赖真实 Windows、串口、
+CAN 适配器或 DFU 设备，因此在 Linux CI 上可以全量跑。
+
+新增的后端模块：
+
+| 模块 | 职责 |
+|---|---|
+| `src/platform_support.py` | 跨平台支持层：路径、用户、工具查找、子进程、远端路径 |
+| `src/feature_flags.py` | 功能开关（本地模式裁剪） |
+| `src/i18n.py` | 后端语言包 |
+| `src/local_backend.py` | 本地设备枚举（串口 / USB / CAN / BOOTSEL）与 UF2 烧录 |
+| `src/dfu_backend.py` | DFU 烧录与回读校验（dfu-util + 内置 DfuSe 实现） |
+| `src/server_control.py` | 端口让位、局域网开关原地重绑、地址上报 |
+| `src/routes_meta.py` | `/api/features`、`/api/environment`、语言与服务地址接口 |
+| `launcher.py` | 双击入口：起服务、开浏览器、托盘 |
+
+**写代码时请注意一条**：凡是拼「远端可能用到」的路径，用 `shared.path_join()`，
+不要用 `os.path.join()` —— SSH 模式下目标是 Linux，而 `os.path.join` 在 Windows
+上会拼出反斜杠，远端命令随即失败。
+
+---
+
+## 关键决策与取舍
+
+### 1. 本地模式默认不提供固件编译
+
+需求 R2 把本地模式限定为四项能力，其中不含编译；R1 的验收又写了
+「本地模式与远程模式各完成一次编译 → 烧录全流程」。两处有冲突，取舍如下：
+
+* Windows 原生**没有** arm-none-eabi 工具链，也没有 Klipper 编译所需的 POSIX 环境，
+  本地编译在未装工具链的机器上无法实现 —— 这大概也是 R2 把编译排除在外的原因；
+* 因此本地模式**默认关闭**编译，页面不显示「编译配置」；
+* 检测到 `make` + `arm-none-eabi-gcc` 时**自动打开**，此时本地也能走通
+  「编译 → 烧录」，满足 R1 的验收；
+* 也可用 `local_features.firmware_compile` 或环境变量
+  `FIRMWARE_TOOL_LOCAL_COMPILE=1` 强制打开。
+
+如果希望「本地模式一律不提供编译」或「随包携带工具链」，这点需要确认后调整。
+
+### 2. 打包形态选「免安装绿色目录」
+
+需求待确认项里问的是绿色目录还是安装包。当前实现：
+
+* 产物是绿色目录（可选打成 zip），解压即用，删目录即卸载；
+* 控制台窗口常驻用于显示地址，关窗即退出服务；装了 `pystray` 时额外提供托盘，
+  此时关掉浏览器不会退出；
+* 用户数据在 `%LOCALAPPDATA%`，升级覆盖程序目录不丢配置。
+
+需要 MSI/NSIS 安装包或「开机自启」的话，可在此基础上加一层安装器。
+
+### 3. 「CAN ID 搜索」按 UUID 扫描实现
+
+按需求默认项实现为 **CAN 设备 UUID 扫描**（Klipper/Katapult 的 admin 协议），
+不是 CAN 报文 ID 过滤。实现方式是给原 `canbus_query.py` 加了一个可插拔传输层：
+Linux 仍走 SocketCAN，Windows 走 `python-can`，**协议逻辑完全复用**，没有两套实现。
+
+### 4. 通知清理默认值
+
+按需求建议取 **保留 30 天 / 最多 500 条**，可在界面或 `config.json` 调整，
+硬上限 5000 条。
+
+### 5. 外部工具不入库
+
+`dfu-util`（GPLv2）与 Katapult（GPLv3）以独立可执行文件 / 源码形式随包分发，
+不与本项目（MIT）代码混编，许可边界更清楚；也避免仓库体积膨胀。
+由打包脚本下载，缺失时 DFU 自动退回内置 pyusb 实现。
+
+### 6. 远程模式行为不变
+
+本次改造没有改动远程模式的既有能力。所有平台差异都收敛在
+`platform_support.py` / `feature_flags.py` 两个模块里，SSH 模式一律放开全部功能。
+原有 47 个测试全部保持通过。
+
+---
+
+## 完整功能清单
+
+<details>
+<summary>展开查看（远程模式下全部可用；本地模式按上文裁剪）</summary>
+
+#### 系统资源监控
 - CPU / 内存 / 磁盘使用率实时显示
 - 网络接口状态与 IP 地址
 - 系统版本信息（Klipper / Moonraker / Firmware-Tool）
 - 服务在线状态检测与一键重启
 - Klipper `config` 整目录 ZIP 备份、下载与恢复，并兼容旧版 `printer.cfg` 单文件备份
 
-### 设备搜索
+#### 设备搜索
 - USB 串口设备（by-id / by-path，智能识别 Klipper/Katapult 设备）
 - CAN 总线设备 UUID 扫描
 - USB 设备列表（lsusb）
 - 摄像头设备
 - CAN 接口列表
 
-### CAN 网络管理
+#### CAN 网络管理
 - 配置 CAN 接口（波特率、txqueuelen）
 - 支持 systemd-networkd 配置
 - CAN 总线诊断与自动修复
 - 在线修改 CAN 波特率（无需重启 Klipper）
 
-### 固件编译
+#### 固件编译
 
 #### 预设模式
 - 三级选择：厂家 -> 主板类型 -> 型号
@@ -71,7 +486,7 @@ Klipper 固件编译与烧录工具，提供 Web 界面管理 3D 打印机主板
 - 固件下载（.bin / .uf2）
 - 编译成功后生成 `~/klipper/out/firmware-tool-manifest.json`，记录板卡、MCU、连接方式、Bootloader 偏移、固件路径与校验信息
 
-### 固件烧录
+#### 固件烧录
 - 基于最近一次编译 manifest、固件后缀与当前设备状态生成烧录推荐
 - 烧录前预检固件文件、设备选择、CAN 接口与 DFU 地址，发现阻塞问题时默认停止烧录
 
@@ -105,7 +520,7 @@ Klipper 固件编译与烧录工具，提供 Web 界面管理 3D 打印机主板
 - SSH 自动识别 FlyOS-Fast 后使用 fly-flash 烧录 HOST 固件并尝试重启 Klipper
 - 普通本地 / SSH 模式将固件复制到 Klipper out 目录，便于后续手动处理
 
-### BL 固件烧录
+#### BL 固件烧录
 - 三级选择：厂家 -> 主板类型（mainboard/toolboard）-> BL 固件
 - 根据当前选择的板卡过滤并优先展示匹配的 BL 固件
 - 选择 BL 固件后自动填充推荐烧录工具与默认地址
@@ -114,14 +529,14 @@ Klipper 固件编译与烧录工具，提供 Web 界面管理 3D 打印机主板
 - 支持 DFU / UF2 / Katapult 烧录方式，接口层也支持 `st-flash` 与 `openocd`
 - 嵌套目录结构：`BL/MainBoard/产品/xxx.bin`
 
-### 配置管理
+#### 配置管理
 - 主板配置创建 / 编辑 / 删除 / 上传
 - MCU 型号数据库（自动从 Klipper 源码解析）
 - 晶振、Bootloader 偏移与默认通信接口按当前 MCU 联动，通信选项来自 Klipper Kconfig
 - 配置以“厂家 / 产品类型 / ID”为唯一身份，修改身份时同步移动 JSON 文件
 - JSON 配置文件版本管理
 
-### Klipper 配置生成器
+#### Klipper 配置生成器
 - 6 个选项卡引导式配置：机器设置 / 轴分配与TMC / 限位与调平 / 归位与调平 / 温控与冷却 / 生成配置
 - 生成配置页内置配置解析器，可上传或远程加载 printer.cfg 及 include 文件
 - 解析器可识别引脚分配、驱动器配置、传感器型号，并执行重复 section、引脚冲突与 Mainsail 宏基准比对
@@ -147,202 +562,23 @@ Klipper 固件编译与烧录工具，提供 Web 界面管理 3D 打印机主板
 - 配置输出自动对齐注释至第 49 列，段落标题可视宽度对齐
 - 一键下载/复制配置，生成后自动跳转至预览选项卡
 
-### 系统设置
+#### 系统设置
 - Klipper 路径配置
 - SSH 凭据管理（SSH 远程模式）
 - 时区设置
 - 服务管理（Klipper / Moonraker / Firmware-Tool 重启）
 - 固件更新检查与在线升级
 
-## 环境要求
+</details>
 
-- Python 3
-- Linux / FlyOS-Fast 环境
-- systemd（使用安装脚本部署服务时需要）
-- Klipper 源码目录，默认 `~/klipper`
-- 可选 Katapult 源码目录，默认 `~/katapult`
-- 固件烧录相关工具按模式依赖 `dfu-util`、Klipper `flash_can.py`、`rp2040_flash` 或 FlyOS `fly-flash`
-- CAN 相关功能依赖系统 CAN 接口与 `ip`、`python-can` 等 Klipper/CAN 环境
+---
 
-Python 依赖来自 `requirements.txt`：
+## 参考资料
 
-```text
-flask
-flask-cors
-flask-sock
-psutil
-paramiko
-cryptography
-requests
-```
-
-## 运行模式
-
-### 本地模式
-Firmware-Tool 与 Klipper 运行在同一台设备上，直接执行本地命令。
-
-### SSH 远程模式
-Firmware-Tool 通过 SSH 连接到运行 Klipper 的远程设备，所有编译、烧录、设备检测操作均在远程设备上执行。支持 SSH 密钥认证与密码认证。
-
-SSH 模式会通过远程命令访问 Klipper、Katapult、系统设备与配置文件；部分本地静态资源（如板卡数据库、机型预设、Mainsail 基准配置）仍由 Firmware-Tool 本项目目录提供。SSH 建连成功后会自动检查远端是否为 FlyOS-Fast；识别成功时自动使用 `/data/klipper`、`/data` 等路径以及对应的 CAN 和固件烧录逻辑，无需选择单独模式。
-
-旧版本中的 `fast-ssh` 配置会在首次启动时迁移为统一的 `ssh` 模式，并复用原有用户名与已保存凭据。
-
-## 安装方法
-
-### 方法一：使用安装脚本（推荐）
-
-新设备可直接执行以下命令，它会自动选择 Linux 或 FlyOS-Fast 安装目录、拉取并运行安装脚本：
-
-```bash
-sudo bash -c '
-set -e
-D=/opt/Firmware-Tool
-grep -qs "FlyOS-Fast" /etc/issue && D=/data/Firmware-Tool
-if [ -d "$D/.git" ]; then
-    git -C "$D" pull --ff-only
-else
-    git clone --depth 1 https://github.com/FengHua741/Firmware-Tool.git "$D"
-fi
-cd "$D"
-bash scripts/install.sh'
-```
-
-如果已经是 root 用户，可将开头的 `sudo bash -c` 改为 `bash -c`。
-
-```bash
-git clone https://github.com/FengHua741/Firmware-Tool.git
-cd Firmware-Tool/scripts
-
-sudo ./install.sh
-```
-
-安装脚本会自动：
-- 检测系统类型（FlyOS-Fast / 普通 Linux）
-- FlyOS-Fast 环境中要求 root 用户运行，并将项目安装到 `/data/Firmware-Tool`
-- FlyOS-Fast 和普通 Linux 安装均默认监听 `0.0.0.0`，安装或更新时会迁移旧的本机回环地址，可像 Fluidd 一样通过设备 IP 或主机名访问
-- 安装 Python 依赖（flask, flask-cors, psutil, paramiko, cryptography, requests）
-- 首次安装时创建 `data/config.json`，已有配置文件时不会覆盖
-- 创建 systemd 服务
-- 检测到 Moonraker 时，将 `firmware-tool` 加入 Fluidd/Mainsail 服务列表，显示运行状态并允许启动、停止和重启
-- 在用户确认后启动服务并配置开机自启
-- 设置默认端口（9999）
-
-### 方法二：手动安装
-
-```bash
-git clone https://github.com/FengHua741/Firmware-Tool.git
-cd Firmware-Tool
-
-pip install -r requirements.txt
-```
-
-Ubuntu 24.04+ / Debian 12+ 等启用 PEP 668 保护的系统需在该命令追加 `--break-system-packages`；或直接使用方法一的安装脚本（已内置依赖安装与校验兜底）。
-
-复制并编辑 `data/config.json` 基础配置：
-```bash
-cp data/config.example.json data/config.json
-```
-
-```json
-{
-  "port": 9999,
-  "bind_host": "0.0.0.0",
-  "klipper_path": "~/klipper",
-  "katapult_path": "~/katapult",
-  "json_repo_url": "",
-  "last_json_update": null,
-  "moonraker_host": "127.0.0.1",
-  "moonraker_port": 7125,
-  "connection_mode": "local",
-  "ssh_host": "",
-  "ssh_port": 22,
-  "ssh_user": "",
-  "sudo_mode": "password",
-  "allowed_origins": [],
-  "api_token": "请生成随机 Token 后填写",
-  "require_csrf": true
-}
-```
-
-```bash
-python3 src/app.py
-```
-
-### 可选安全配置
-
-`data/config.json` 支持以下可选安全项：
-- `bind_host`：服务监听地址，安装脚本和默认配置为 `0.0.0.0`，表示监听所有网卡
-- `allowed_origins`：CORS 允许来源列表，空列表表示禁止跨域
-- `api_token`：可选 API 访问令牌。默认留空（无需任何配置，页面通过同源 CSRF 自动校验即可正常使用）；仅当需要额外认证时填写，填写后远程（非本机）访问需在请求头携带 `X-API-Token`
-- `require_csrf`：默认开启同源页面令牌校验；关闭前请确认网络环境可信
-
-安全说明：服务默认启用同源 CSRF 校验（防跨站请求）与 Origin 校验（跨源请求一律 403）；`api_token` 为可选增强，不配置不影响使用。
-
-手动安装或使用安装脚本监听局域网地址时，建议在不可信网络环境中生成并填写 `api_token`。未配置 `api_token` 时，请勿将服务暴露到公网或不可信网络。
-
-### 配置项说明
-
-| 配置项 | 说明 |
-|--------|------|
-| `port` | Web 服务端口，默认 `9999` |
-| `bind_host` | Web 服务监听地址；默认 `0.0.0.0`，可通过设备的各个网络地址访问 |
-| `klipper_path` | Klipper 源码目录，用于编译、读取 `.config`、调用 Klipper 脚本 |
-| `katapult_path` | Katapult 源码目录，用于 Katapult 相关烧录流程 |
-| `moonraker_host` / `moonraker_port` | Moonraker 地址，用于读取配置文件和版本信息 |
-| `connection_mode` | 连接模式，可用值为 `local`、`ssh`；SSH 会自动识别 FlyOS-Fast |
-| `ssh_host` / `ssh_port` / `ssh_user` | SSH 远程模式的目标设备信息 |
-| `sudo_mode` | 远程或本地提权方式，可用值为 `password`、`nopasswd` |
-| `allowed_origins` | CORS 允许来源列表 |
-| `api_token` | 可选 API 访问令牌；默认留空即可正常使用，填写后远程访问需携带 `X-API-Token` 请求头 |
-| `require_csrf` | 是否启用同源页面令牌校验 |
-
-### 环境变量
-
-| 环境变量 | 说明 |
-|----------|------|
-| `FIRMWARE_TOOL_HOST` | 覆盖 `bind_host`，用于临时指定监听地址 |
-| `FIRMWARE_TOOL_API_TOKEN` | 覆盖 `api_token`，用于不修改配置文件时启用接口令牌 |
-| `FIRMWARE_TOOL_ALLOWED_ORIGINS` | 覆盖 `allowed_origins`，多个来源用英文逗号分隔 |
-
-## 卸载方法
-
-```bash
-cd Firmware-Tool/scripts
-sudo ./uninstall.sh
-```
-
-## 服务管理
-
-```bash
-sudo systemctl start firmware-tool
-sudo systemctl stop firmware-tool
-sudo systemctl restart firmware-tool
-sudo systemctl status firmware-tool
-sudo journalctl -u firmware-tool -f
-```
-
-systemd 服务文件由安装脚本写入 `/etc/systemd/system/firmware-tool.service`，默认以 root 运行，并设置 `WorkingDirectory` 为项目目录、`PYTHONPATH` 为项目的 `src` 目录。
-
-如果设备安装了 Moonraker，安装脚本还会把 `firmware-tool` 写入该实例数据目录的 `moonraker.asvc`，随后刷新 Moonraker。Fluidd 与 Mainsail 共用这份服务状态，因此两套界面均可查看 Firmware-Tool 的运行状态，并执行启动、停止和重启。卸载脚本会同步移除该登记；Moonraker 未安装或未运行时不影响 Firmware-Tool 的安装与卸载。
-
-## 访问 Web 界面
-
-`http://<设备 IP>:9999`
-
-页面访问无需任何配置（同源 CSRF 自动校验）；如额外配置了 `api_token`，远程访问需在请求头携带 `X-API-Token`（可在浏览器本地存储 `firmwareToolApiToken` 中预设）。
-
-## 运行时文件
-
-- `data/config.json`：运行时配置文件，首次安装时由安装脚本创建；手动安装时可从 `data/config.example.json` 复制。
-- `data/backups/`：配置备份目录；新备份为保留 `config/` 目录结构的 ZIP，恢复时覆盖归档中的同名文件但不删除额外文件。
-- `data/boards_index.json`：由板卡预设与 `data/boards/` 映射资源生成的索引，仅供板卡工具和引脚映射接口使用，不是固件编译预设源。
-- `data/mcu_database.json`：手动运行 Kconfig 解析器时可生成的离线快照；Web 运行时直接解析当前 Klipper Kconfig，不读取此文件作为配置源。
-- `src/can_options_cache.json`：CAN 通信选项缓存。
-- `data/mainsail_baseline.cfg`：Mainsail 宏基准，用于配置解析器对比。
-- `~/klipper/out/firmware-tool-manifest.json`：最近一次固件编译 manifest。
-- `/tmp/fwtool_cache/kconfig/`：SSH 模式下按远端 Klipper 路径哈希分目录缓存的 Kconfig 文件与 `.manifest.json` 签名清单，供 MCU/通信选项解析使用。
-- `/tmp/firmware-tool.log`：后端运行日志文件；无权限写入时仅输出到控制台或 systemd journal。
+* [`docs/R3-连接模式卡住-复现与定位.md`](docs/R3-连接模式卡住-复现与定位.md) ——
+  连接模式卡住问题的复现步骤、根因定位与实测耗时对比
+* [`CHANGELOG.md`](CHANGELOG.md) —— 本次改造的完整变更与决策记录
+* [`tools/README.md`](tools/README.md) —— 随包外部工具说明
 
 ## 数据维护
 
@@ -383,8 +619,15 @@ BL 固件接口还接受 `st-flash` 与 `openocd` 模式，调用本机对应命
 ```
 Firmware-Tool/
 ├── src/                          # 后端源码（Flask 蓝图模块）
-│   ├── app.py                    # 主入口 - 应用初始化与蓝图注册
-│   ├── canbus_query.py           # 增强 CAN UUID 查询脚本，本地模式优先用于 CAN 扫描
+│   ├── app.py                    # 应用初始化与蓝图注册（调试入口）
+│   ├── platform_support.py       # 跨平台支持层 - 路径/用户/工具查找/子进程/远端路径
+│   ├── feature_flags.py          # 功能开关 - 本地模式只保留四项能力
+│   ├── i18n.py                   # 后端语言包（中/英/俄）
+│   ├── server_control.py         # 端口让位、局域网开关原地重绑、地址上报
+│   ├── local_backend.py          # 本地设备枚举（串口/USB/CAN/BOOTSEL）与 UF2 烧录
+│   ├── dfu_backend.py            # DFU 烧录与回读校验（dfu-util + 内置 DfuSe 实现）
+│   ├── routes_meta.py            # 元信息蓝图 - 功能开关、环境自检、语言、服务地址
+│   ├── canbus_query.py           # CAN UUID 查询（可插拔传输层：SocketCAN / python-can）
 │   ├── shared.py                 # 共享资源 - 全局常量、配置、工具函数
 │   ├── routes_system.py          # 系统管理蓝图 - 资源监控、设备检测、服务管理
 │   ├── routes_firmware.py        # 固件蓝图 - 编译、烧录、下载
@@ -417,10 +660,21 @@ Firmware-Tool/
 │   ├── pages/                    # 子页面
 │   ├── js/                       # 前端逻辑
 │   └── css/                      # 样式
+├── tools/                        # 随包外部工具（dfu-util 等，由脚本下载，不入库）
+├── packaging/
+│   └── firmware-tool.spec        # PyInstaller 打包描述
+├── docs/
+│   └── R3-连接模式卡住-复现与定位.md
+├── launcher.py                   # Windows 交付入口：双击起服务 + 开浏览器 + 托盘
+├── requirements-windows.txt      # Windows 本地模式额外依赖
 └── scripts/
+    ├── build_windows.ps1         # Windows 一键打包
+    ├── fetch_tools.ps1           # 下载随包外部工具
+    ├── i18n_check.py             # 语言包一致性检查 / 硬编码中文扫描
+    ├── soak_test.py              # 连接模式压测与长稳测试（R3 验收）
     ├── build_boards_index.py     # 生成板卡索引
-    ├── install.sh                # 安装脚本
-    └── uninstall.sh              # 卸载脚本
+    ├── install.sh                # Linux 安装脚本
+    └── uninstall.sh              # Linux 卸载脚本
 ```
 
 ## 主要 API
@@ -564,9 +818,12 @@ MCU 型号、固件版本、CAN 速率、CAN 保留引脚和启动引脚来自 K
 - `/api/firmware/compile`、`/api/firmware/flash`、`/api/firmware/install-host`、`/api/firmware/dependencies/install` 使用 `text/event-stream`。
 - 需要路径参数的接口会做路径白名单校验，非法路径返回 403。
 
-## 常见问题
+## 远程模式与 Linux 侧排查
 
-- 服务无法访问：检查 `data/config.json` 中的 `bind_host` 为 `0.0.0.0` 、`port` 与 systemd 服务状态；如仍无法访问，再检查防火墙、路由器和网络隔离设置。
+> Windows 本地模式的常见问题见上文[常见问题](#常见问题)。这里是远程模式与
+> Linux 被控端的排查要点。
+
+- 服务无法访问（Linux 部署）：检查 `data/config.json` 中的 `bind_host` 为 `0.0.0.0` 、`port` 与 systemd 服务状态；如仍无法访问，再检查防火墙、路由器和网络隔离设置。
 - API 返回未授权：若已配置 `api_token`，确认请求头包含 `X-API-Token`；未配置时刷新页面重新获取页面令牌即可。
 - 手动运行正常但服务运行异常：检查 `sudo journalctl -u firmware-tool -f` 输出，以及 systemd 服务中的 `WorkingDirectory` 和 `PYTHONPATH`。
 - CAN 扫描无结果：先确认 CAN 接口存在并处于 UP 状态，再使用 CAN 诊断/修复接口检查 bitrate 与 txqueuelen。
@@ -576,13 +833,16 @@ MCU 型号、固件版本、CAN 速率、CAN 保留引脚和启动引脚来自 K
 - Mainsail 基准更新失败：确认 Moonraker 可访问，或在 SSH 模式下确认远端配置目录中存在 `mainsail.cfg`。
 - BL 固件被拒绝烧录：确认选择的固件位于项目 `board_configs/` 目录内。
 
+---
+
 ## 技术栈
 
-- 后端：Python 3 + Flask + Paramiko（SSH）
-- 前端：原生 HTML / CSS / JavaScript
-- 流式输出：SSE（Server-Sent Events）
-- 服务管理：systemd
+* 后端：Python 3 + Flask + waitress（WSGI）+ Paramiko（SSH）
+* 本地设备：pyserial / pyusb / python-can
+* 前端：原生 HTML / CSS / JavaScript
+* 流式输出：SSE（Server-Sent Events）
+* 打包：PyInstaller
 
 ## 许可证
 
-MIT License
+MIT License。随包携带的第三方工具遵循各自许可（见 `tools/README.md`）。
