@@ -172,8 +172,15 @@ class BackupApiCompatibilityTests(unittest.TestCase):
         self.app = Flask(__name__)
         self.app.register_blueprint(backup.backup_bp)
         self.client = self.app.test_client()
+        # 备份/恢复按 R2 在本地模式被裁剪；这里显式打开该功能，
+        # 以便继续验证远程模式下的接口行为不回退。
+        self.feature_patch = mock.patch.dict(
+            backup.config, {'local_features': {'backup_restore': True}}
+        )
+        self.feature_patch.start()
 
     def tearDown(self):
+        self.feature_patch.stop()
         self.tempdir.cleanup()
 
     def test_create_list_download_and_restore_zip(self):

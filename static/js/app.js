@@ -44,6 +44,11 @@ let compileParams = {
         if (apiToken) headers.set('X-API-Token', apiToken);
         const csrf = readCookie('firmware_tool_csrf');
         if (csrf) headers.set('X-CSRF-Token', csrf);
+        // 告知后端当前界面语言，让 API 返回的提示信息与页面同语种（R5）
+        try {
+            const lang = localStorage.getItem('firmwareToolLang');
+            if (lang) headers.set('X-Lang', lang);
+        } catch (error) { /* 隐私模式下 localStorage 不可用 */ }
         return headers;
     }
     const originalFetch = window.fetch.bind(window);
@@ -113,6 +118,15 @@ function wsOn(type, fn) {
 
 // ==================== 页面切换 ====================
 function switchPage(pageId) {
+    // 被裁剪的页面不允许进入（R2：不留死链、不留空白面板）
+    if (typeof Features !== 'undefined' && !Features.pageEnabled(pageId)) {
+        const fallback = Features.firstAvailablePage();
+        if (fallback !== pageId) {
+            showError(t('feature.unavailable_local'));
+            switchPage(fallback);
+            return;
+        }
+    }
     currentPage = pageId;
 
     // 同步 URL hash，便于刷新/重载后返回当前页
@@ -142,10 +156,12 @@ function switchPage(pageId) {
         resourceInterval = null;
     }
 
-    // 页面特定初始化
+    // 页面特定初始化（按功能开关跳过被裁剪模块的请求，避免触发 409）
+    const can = (name) => typeof Features === 'undefined' || Features.enabled(name);
     if (pageId === 'resources') {
-        startResourceMonitoring();
-        loadCanHostConfig();
+        if (can('resource_monitor')) startResourceMonitoring();
+        if (can('can_interface_config')) loadCanHostConfig();
+        if (can('device_search')) refreshCanIfaces();
     } else if (pageId === 'firmware') {
         if (typeof initFirmwarePage === 'function') {
             initFirmwarePage();
@@ -158,12 +174,18 @@ function switchPage(pageId) {
         if (typeof initConfigManager === 'function') {
             initConfigManager();
         }
-        loadBackupList();
-        loadBackupSettings();
+        if (can('backup_restore')) {
+            loadBackupList();
+            loadBackupSettings();
+        }
     } else if (pageId === 'settings') {
         loadSettings();
         loadVersionInfo();
-        loadAvailableServices();
+        if (can('service_control')) loadAvailableServices();
+        loadServerAddresses();
+        loadNotificationSettings();
+        loadEnvironmentInfo();
+        loadCredentialStorageInfo();
     } else if (pageId === 'klipper-parser') {
         if (typeof initKlipperParser === 'function') {
             initKlipperParser();
@@ -1319,12 +1341,264 @@ async function importConfigBundle(input) {
 // ==================== 初始化 ====================
 document.addEventListener('DOMContentLoaded', async () => {
     if (typeof I18n !== 'undefined') await I18n.init();
+    // 功能开关要在首个 switchPage 之前就位，否则会先渲染出随后被隐藏的入口
+    if (typeof Features !== 'undefined') {
+        await Features.load();
+        Features.applyToDOM();
+    }
     wsConnect();
-    // 优先从 URL hash 恢复页面（如模式切换重载后返回设置页），否则默认资源页
+    // 服务重绑（局域网开关切换）后提示新地址
+    wsOn('server_rebound', (snapshot) => {
+        renderServerAddresses(snapshot);
+        showSuccess(t('settings.lan_address') + ': ' + (snapshot.lan && snapshot.lan.length
+            ? snapshot.lan.join(', ') : t('settings.lan_disabled_short')));
+    });
+    // 优先从 URL hash 恢复页面（如模式切换重载后返回设置页），否则默认首个可用页面
     const hashPage = (window.location.hash || '').replace('#', '');
-    const initialPage = hashPage && document.getElementById('page-' + hashPage) ? hashPage : 'resources';
+    let initialPage = hashPage && document.getElementById('page-' + hashPage) ? hashPage : 'resources';
+    if (typeof Features !== 'undefined' && !Features.pageEnabled(initialPage)) {
+        initialPage = Features.firstAvailablePage();
+    }
     switchPage(initialPage);
 });
+
+// ==================== 访问方式（R6：局域网开关与地址显示）====================
+function renderServerAddresses(snapshot) {
+    const container = document.getElementById('serverAddresses');
+    const toggle = document.getElementById('lanAccessToggle');
+    const status = document.getElementById('lanAccessStatus');
+    if (!snapshot) return;
+
+    if (toggle) toggle.checked = !!snapshot.lan_enabled;
+    if (status) {
+        status.textContent = snapshot.lan_enabled
+            ? (snapshot.lan && snapshot.lan.length ? '' : t('launcher.lan_no_address'))
+            : t('settings.lan_disabled_short');
+    }
+    if (!container) return;
+
+    const rows = [`
+        <div class="info-item">
+            <span class="info-label">${t('settings.local_address')}</span>
+            <span class="info-value"><a href="${escapeHtml(snapshot.local)}" target="_blank" rel="noreferrer">${escapeHtml(snapshot.local)}</a></span>
+        </div>`];
+    if (snapshot.lan_enabled && snapshot.lan && snapshot.lan.length) {
+        snapshot.lan.forEach(url => {
+            rows.push(`
+        <div class="info-item">
+            <span class="info-label">${t('settings.lan_address')}</span>
+            <span class="info-value"><a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(url)}</a></span>
+        </div>`);
+        });
+    }
+    container.innerHTML = rows.join('');
+}
+
+async function loadServerAddresses() {
+    try {
+        const resp = await fetch('/api/server/addresses');
+        if (!resp.ok) return;
+        renderServerAddresses(await resp.json());
+    } catch (error) {
+        console.debug('读取服务地址失败:', error);
+    }
+}
+
+async function toggleLanAccess(checkbox) {
+    const enabled = !!(checkbox && checkbox.checked);
+    if (checkbox) checkbox.disabled = true;
+    try {
+        const resp = await fetch('/api/server/lan-access', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled })
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.success === false) {
+            showError(I18n.fromPayload(data, 'error') || t('toast.error'));
+            if (checkbox) checkbox.checked = !enabled;
+            return;
+        }
+        showSuccess(I18n.fromPayload(data, 'message') || t('toast.saved'));
+        renderServerAddresses(data);
+        if (data.requires_restart) return;
+        // 关闭局域网访问时，如果当前正用局域网地址访问，这条连接随重绑断开；
+        // 等重绑完成后刷新一次，让页面回到仍然可达的地址上。
+        setTimeout(loadServerAddresses, 1500);
+    } catch (error) {
+        showError(t('toast.error') + ': ' + error.message);
+        if (checkbox) checkbox.checked = !enabled;
+    } finally {
+        if (checkbox) checkbox.disabled = false;
+    }
+}
+
+// ==================== 通知自动清理（R4）====================
+async function loadNotificationSettings() {
+    try {
+        const resp = await fetch('/api/notifications/settings');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const days = document.getElementById('notifRetentionDays');
+        const items = document.getElementById('notifMaxItems');
+        if (days) days.value = data.retention_days;
+        if (items) {
+            items.value = data.max_items;
+            items.max = data.absolute_max_items || 5000;
+        }
+        const result = document.getElementById('notifSettingsResult');
+        if (result) {
+            result.style.color = 'var(--text-secondary)';
+            result.textContent = `${data.current_count} / ${data.max_items}`;
+        }
+    } catch (error) {
+        console.debug('读取通知设置失败:', error);
+    }
+}
+
+async function saveNotificationSettings() {
+    const days = document.getElementById('notifRetentionDays');
+    const items = document.getElementById('notifMaxItems');
+    const result = document.getElementById('notifSettingsResult');
+    try {
+        const resp = await fetch('/api/notifications/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                retention_days: parseInt(days && days.value, 10) || 30,
+                max_items: parseInt(items && items.value, 10) || 500
+            })
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.success === false) {
+            if (result) {
+                result.style.color = 'var(--danger-color)';
+                result.textContent = I18n.fromPayload(data, 'error') || t('toast.error');
+            }
+            return;
+        }
+        showSuccess(I18n.fromPayload(data, 'message') || t('toast.saved'));
+        if (result) {
+            result.style.color = 'var(--success-color)';
+            result.textContent = data.removed
+                ? `${I18n.fromPayload(data, 'message')}（-${data.removed}）`
+                : I18n.fromPayload(data, 'message');
+        }
+        if (typeof loadNotifications === 'function') loadNotifications();
+    } catch (error) {
+        if (result) {
+            result.style.color = 'var(--danger-color)';
+            result.textContent = error.message;
+        }
+    }
+}
+
+// ==================== SSH 凭据与主机密钥（R7）====================
+async function loadCredentialStorageInfo() {
+    const container = document.getElementById('credStorageInfo');
+    if (!container) return;
+    try {
+        const resp = await fetch('/api/settings/ssh-credentials');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const storage = data.storage || {};
+        const lines = [
+            `${t('settings.credentials_storage')}: <code>${escapeHtml(storage.path || '-')}</code>`,
+        ];
+        if (storage.note) lines.push(escapeHtml(storage.note));
+        if (storage.known_hosts) lines.push(`known_hosts: <code>${escapeHtml(storage.known_hosts)}</code>`);
+        const updates = data.host_key_updates || {};
+        Object.keys(updates).forEach(host => {
+            lines.push(t('msg.host_key_rotated', { host: escapeHtml(host) }));
+        });
+        container.innerHTML = lines.join('<br>');
+    } catch (error) {
+        console.debug('读取凭据存放信息失败:', error);
+    }
+}
+
+async function resetDeviceCredentials() {
+    const button = document.getElementById('btnResetDeviceCreds');
+    const result = document.getElementById('credResetResult');
+    const hostInput = document.getElementById('settingsSshHost');
+    if (button) button.disabled = true;
+    if (result) {
+        result.style.color = 'var(--text-secondary)';
+        result.textContent = '…';
+    }
+    try {
+        const resp = await fetch('/api/settings/ssh-reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                host: hostInput ? normalizeHostInput(hostInput.value) : '',
+                clear_passwords: true,
+                reconnect: true
+            })
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.success === false) {
+            if (result) {
+                result.style.color = 'var(--danger-color)';
+                result.textContent = I18n.fromPayload(data, 'error') || t('toast.error');
+            }
+            return;
+        }
+        const message = I18n.fromPayload(data, 'message');
+        showSuccess(message);
+        if (result) {
+            result.style.color = 'var(--success-color)';
+            const extra = data.reconnect && data.reconnect.reason ? ' — ' + data.reconnect.reason : '';
+            result.textContent = message + extra;
+        }
+        loadCredentialStorageInfo();
+    } catch (error) {
+        if (result) {
+            result.style.color = 'var(--danger-color)';
+            result.textContent = error.message;
+        }
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+// ==================== 运行环境自检 ====================
+async function loadEnvironmentInfo() {
+    const container = document.getElementById('environmentInfo');
+    if (!container) return;
+    try {
+        const resp = await fetch('/api/environment');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const labels = {
+            serial: t('card.serial_devices'),
+            dfu: 'DFU',
+            can: 'CAN',
+            uf2: 'UF2'
+        };
+        const rows = [`
+            <div class="info-item">
+                <span class="info-label">${t('form.exec_mode')}</span>
+                <span class="info-value">${escapeHtml(data.mode)} / ${escapeHtml(data.platform)}</span>
+            </div>`];
+        Object.entries(data.capabilities || {}).forEach(([name, info]) => {
+            const ok = !!info.available;
+            const detail = ok
+                ? (info.backends && info.backends.length ? info.backends.join(', ') : t('env.available'))
+                : (info.error || `${t('env.requires')}: ${info.requires || ''}`);
+            rows.push(`
+            <div class="info-item">
+                <span class="info-label">${escapeHtml(labels[name] || name)}</span>
+                <span class="info-value" style="color:${ok ? 'var(--success-color)' : 'var(--warning-color)'}">
+                    ${ok ? '✓' : '!'} ${escapeHtml(detail)}
+                </span>
+            </div>`);
+        });
+        container.innerHTML = rows.join('');
+    } catch (error) {
+        console.debug('读取环境信息失败:', error);
+    }
+}
 
 // 更新资源显示
 let _lastSshConnected = null;  // 缓存上一次连接状态，避免重复请求

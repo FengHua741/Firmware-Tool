@@ -88,8 +88,12 @@ async function initFirmwarePage() {
     if (_firmwarePageInitialized) return;
     if (_firmwarePageInitPromise) return _firmwarePageInitPromise;
     _firmwarePageInitPromise = (async () => {
-        await loadCompileMcuDatabase();
-        await loadCompilePresetManufacturers();
+        // 本地模式裁剪掉编译能力时，跳过编译相关初始化（否则会打到 409 接口上）
+        const canCompile = typeof Features === 'undefined' || Features.enabled('firmware_compile');
+        if (canCompile) {
+            await loadCompileMcuDatabase();
+            await loadCompilePresetManufacturers();
+        }
         await refreshFlashCanIfaces();
         initBlUploadArea();
         resetBlDeviceDetection();

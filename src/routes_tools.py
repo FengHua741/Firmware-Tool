@@ -415,6 +415,7 @@ def list_wildcard_files():
 
 
 @tools_bp.route('/api/tools/validate-klipper-config', methods=['POST'])
+@feature_guard('config_generator')
 def validate_klipper_config():
     """校验生成的 Klipper 配置。"""
     data = request.get_json(silent=True) or {}
@@ -662,6 +663,7 @@ def _load_boards_index():
 
 
 @tools_bp.route('/api/tools/boards', methods=['GET'])
+@feature_guard('config_generator')
 def list_boards():
     """获取板卡索引（按品牌分类）
 
@@ -782,6 +784,7 @@ MACHINES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 
 
 @tools_bp.route('/api/tools/machines', methods=['GET'])
+@feature_guard('config_generator')
 def list_machines():
     """获取所有机型预设列表
 
@@ -831,6 +834,7 @@ def get_machine_preset(machine_id):
 # ========== MCU 自动检测 API ==========
 
 @tools_bp.route('/api/tools/detect-mcus', methods=['GET'])
+@feature_guard('config_generator')
 def detect_mcu_devices():
     """扫描可用的 MCU 设备（串口 + CAN）
 

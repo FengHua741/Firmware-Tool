@@ -1626,6 +1626,7 @@ def get_current_firmware_config():
 
 # ==================== 编译依赖检测 API ====================
 @firmware_bp.route('/api/firmware/dependencies')
+@feature_guard('firmware_compile')
 def check_compile_dependencies():
     """检测固件编译所需依赖工具是否已安装"""
     try:
@@ -1663,6 +1664,7 @@ def check_compile_dependencies():
 
 
 @firmware_bp.route('/api/firmware/dependencies/install', methods=['POST'])
+@feature_guard('firmware_compile')
 def install_compile_dependencies():
     """安装缺失的编译依赖（仅本地模式）"""
     def _stream():
@@ -1717,6 +1719,7 @@ def _restore_klipper_ownership(klipper_path):
 
 
 @firmware_bp.route('/api/firmware/compile', methods=['POST'])
+@feature_guard('firmware_compile')
 def compile_firmware():
     """编译Klipper固件 - 支持预设配置和自定义MCU（SSE 流式输出）"""
     req_data = request.get_json(silent=True) or {}  # 在请求上下文中提前捕获
@@ -1958,6 +1961,7 @@ def get_firmware_manifest():
 
 
 @firmware_bp.route('/api/firmware/flash/plan', methods=['POST'])
+@feature_guard('firmware_flash')
 def get_firmware_flash_plan():
     """根据 manifest、设备和用户选择生成烧录推荐与预检结果"""
     try:
@@ -1998,7 +2002,182 @@ def download_firmware():
         return jsonify({'error': safe_error(e)}), 500
 
 # ==================== 设备检测 API ====================
+def _detect_local_windows_devices():
+    """本地 Windows 模式的可烧录设备检测。
+
+    对应 Linux 版的四类来源：
+      ``/dev/serial/by-id`` → pyserial（VID/PID + 序列号）
+      ``dfu-util -l``       → dfu-util 或 pyusb（DFU 类 0xFE/0x01 接口）
+      ``lsblk | grep RP2``  → BOOTSEL 盘（含 INFO_UF2.TXT 的可移动盘）
+      ``lsusb | grep 2e8a`` → USB 描述符里的 RP2040/RP2350
+    """
+    import dfu_backend
+    import local_backend
+
+    devices = []
+
+    # 1. 串口设备（Klipper / Katapult）
+    try:
+        for port in local_backend.list_serial_devices():
+            name = port.get('model') or port.get('vendor') or 'Serial'
+            label = f'{port["path"]} — {name}'
+            if port.get('serial'):
+                label += f' SN:{port["serial"]}'
+            devices.append({
+                'id': port['path'],
+                'name': label,
+                'type': 'usb_serial',
+                'vid_pid': (f'{port["vid"]}:{port["pid"]}'
+                            if port.get('vid') and port.get('pid') else ''),
+                'serial': port.get('serial', ''),
+                'stable_id': port.get('by_id', ''),
+                'is_klipper_like': port.get('is_klipper_like', False),
+            })
+    except local_backend.LocalBackendError as exc:
+        logger.warning(f'串口枚举失败: {exc.message}')
+
+    # 2. DFU 设备
+    try:
+        for item in dfu_backend.list_dfu_devices():
+            vid_pid = item.get('vid_pid', '')
+            chip = item.get('chip') or ''
+            parts = [f'{chip} DFU' if chip else f'DFU ({vid_pid})']
+            if item.get('serial'):
+                parts.append(f'SN:{item["serial"]}')
+            parts.append(f'[{item.get("backend", "")}]')
+            devices.append({
+                'id': _dfu_device_id(vid_pid, item.get('serial', ''),
+                                     item.get('usb_path', '')),
+                'name': ' '.join(parts),
+                'type': 'dfu',
+                'vid_pid': vid_pid,
+                'serial': item.get('serial', ''),
+                'devnum': item.get('devnum', ''),
+                'usb_path': item.get('usb_path', ''),
+                'backend': item.get('backend', ''),
+            })
+    except dfu_backend.DfuError as exc:
+        logger.warning(f'DFU 枚举失败: {exc.message}')
+
+    # 3. RP2040 / RP2350 BOOTSEL
+    try:
+        for drive in local_backend.find_rp_bootsel_drives():
+            devices.append({
+                'id': 'rp2040_boot',
+                'name': f'{drive["model"]} ({drive["drive"]})',
+                'type': 'uf2',
+                'drive': drive['drive'],
+            })
+        if not any(d['id'] == 'rp2040_boot' for d in devices):
+            for hit in local_backend.find_rp_bootsel_usb():
+                devices.append({
+                    'id': 'rp2040_boot',
+                    'name': f'RP2040/RP2350 BOOTSEL (USB {hit["usb_id"]}，等待盘符)',
+                    'type': 'uf2',
+                })
+    except Exception as exc:
+        logger.warning(f'BOOTSEL 检测失败: {exc}')
+
+    return devices
+
+
+def _local_windows_flash(flash_mode, firmware_path, device, dfu_address,
+                         can_iface, katapult_serial, verify, emit):
+    """本地 Windows 模式执行烧录，返回 (returncode, output) 以复用原有收尾逻辑。
+
+    DFU 与 Katapult 两条路径都会做**烧写后回读校验**（R2 第 3 项）：
+      * DFU：把写入区间回读后与源文件逐字节比对；
+      * Katapult：flashtool.py 自身按块回读并比对 SHA1，这里解析其校验结论；
+      * UF2：设备收完 UF2 后自行校验并重启，以盘符消失作为完成标志。
+    """
+    import dfu_backend
+    import local_backend
+
+    if flash_mode == 'DFU':
+        target = None
+        if device and device.startswith('dfu:'):
+            parts = device.split(':')
+            # dfu:<vid>:<pid>[:serial[:path]]
+            if len(parts) >= 3:
+                target = {'vid_pid': f'{parts[1]}:{parts[2]}'}
+                if len(parts) >= 4 and parts[3]:
+                    target['serial'] = parts[3]
+                if len(parts) >= 5 and parts[4]:
+                    target['usb_path'] = parts[4]
+        try:
+            result = dfu_backend.flash_firmware(
+                firmware_path, address=dfu_address, device=target,
+                verify=verify, log=emit)
+        except dfu_backend.DfuError as exc:
+            output = exc.message
+            if exc.hint:
+                output += '\n' + exc.hint
+            return 1, output
+
+        output = result.get('output') or ''
+        if result.get('verified') is True:
+            output += (f'\n[回读校验] 通过：{result["bytes"]} 字节一致'
+                       f'（SHA-256 {result["sha256"]}）')
+        elif result.get('verified') is False:
+            output += '\n[回读校验] 失败'
+        elif verify:
+            output += '\n[回读校验] 未执行'
+        if not result.get('success') and result.get('hint'):
+            output += '\n' + result['hint']
+        return (0 if result.get('success') else 1), output
+
+    if flash_mode == 'UF2':
+        try:
+            result = local_backend.flash_uf2(firmware_path, log=emit)
+        except local_backend.LocalBackendError as exc:
+            output = exc.message
+            if exc.hint:
+                output += '\n' + exc.hint
+            return 1, output
+        return (0 if result.get('success') else 1), result.get('output', '')
+
+    if flash_mode in ('KAT', 'CAN'):
+        katapult_path = expand_klipper_path(config.get('katapult_path', '~/katapult'))
+        flashtool, candidates = local_backend.katapult_flashtool(katapult_path)
+        if not flashtool:
+            return 1, _t('err.katapult_missing', paths='\n  '.join(candidates))
+        python_bin = local_backend.python_executable()
+        if not python_bin:
+            return 1, _t('err.python_not_found')
+
+        can_uuid = re.sub(r'^can\d+:', '', device or '')
+        is_can_uuid = bool(re.match(r'^[a-fA-F0-9]{8,32}$', can_uuid))
+
+        if flash_mode == 'CAN' or (device or '').startswith('can') or is_can_uuid:
+            if not local_backend.can_available():
+                return 1, _t('err.python_can_missing')
+            adapters = local_backend.detect_can_adapters(config.get('can_adapters') or ())
+            bustype, channel, _bitrate = local_backend.resolve_can_target(
+                can_iface, adapters)
+            # Katapult 的 flashtool.py 通过 python-can 的 socketcan 以外接口
+            # 需要 CAN_INTERFACE 环境变量形式的通道名；这里直接传 -i <channel>
+            cmd = [python_bin, flashtool, '-i', str(channel),
+                   '-u', can_uuid, '-f', firmware_path]
+            emit(_t('log.flash_can_start', iface=f'{bustype}:{channel}', uuid=can_uuid))
+        else:
+            usb_device = katapult_serial or device
+            cmd = [python_bin, flashtool, '-d', usb_device, '-f', firmware_path]
+            emit(_t('log.flash_usb_start', device=usb_device))
+
+        result = run_cmd(cmd, capture_output=True, text=True, timeout=180)
+        output = (result.stdout or '') + (result.stderr or '')
+        # Katapult 自带回读校验，解析其结论并显式报告
+        if 'Verification Complete' in output or 'Verification complete' in output:
+            output += '\n[回读校验] 通过：Katapult 已逐块回读并比对校验和'
+        elif result.returncode == 0:
+            output += '\n[回读校验] Katapult 未输出校验结论，请确认固件已生效'
+        return result.returncode, output
+
+    return 1, _t('err.unsupported_flash_mode', mode=flash_mode)
+
+
 @firmware_bp.route('/api/firmware/detect')
+@feature_guard('firmware_flash')
 def detect_devices():
     """检测设备"""
     try:
@@ -2101,6 +2280,9 @@ def detect_devices():
                     if '2e8a:' in line.lower():
                         devices.append({'id': 'rp2040_boot', 'name': 'RP2040 UF2 (USB 2e8a)'})
                         break
+        elif IS_WINDOWS:
+            # 本地模式 + Windows：pyserial / pyusb / dfu-util 替代 by-id、lsusb、dfu-util -l
+            devices.extend(_detect_local_windows_devices())
         else:
             try:
                 result = run_cmd('ls /dev/serial/by-id/* 2>/dev/null || echo ""', shell=True, capture_output=True, text=True)
@@ -2190,6 +2372,7 @@ def detect_devices():
 
 # ==================== CAN设备搜索 API ====================
 @firmware_bp.route('/api/firmware/can/scan')
+@feature_guard('device_search')
 def scan_can_devices():
     """扫描CAN设备 - 使用统一扫描函数（支持 ?iface=can1 参数）"""
     iface = request.args.get('iface', 'can0')
@@ -2200,6 +2383,7 @@ def scan_can_devices():
 
 # ==================== 固件烧录 API ====================
 @firmware_bp.route('/api/firmware/flash', methods=['POST'])
+@feature_guard('firmware_flash')
 def flash_firmware():
     """烧录固件（SSE 流式输出）"""
     req_data = request.get_json(silent=True) or {}
@@ -2267,6 +2451,42 @@ def flash_firmware():
 
         if flash_mode == 'TF':
             yield f'data: {json.dumps({"success": True, "message": "TF卡模式: 请下载固件并复制到TF卡", "download_url": "/api/firmware/download", "mode": "tf_card"})}\n\n'
+            return
+
+        # ---- 本地 Windows 模式：走原生后端（R2 第 1、3 项，含回读校验）----
+        if not is_ssh_mode() and IS_WINDOWS:
+            if flash_mode == 'DFU' and device == 'rp2040_boot':
+                flash_mode = 'UF2'
+            verify = not _truthy(data.get('skip_verify'))
+            pending_logs = []
+
+            def _emit(message):
+                pending_logs.append(message)
+
+            returncode, output = _local_windows_flash(
+                flash_mode, firmware_path, device, dfu_address, can_iface,
+                katapult_serial, verify, _emit)
+            for message in pending_logs:
+                yield f'data: {json.dumps({"log": message})}\n\n'
+
+            if returncode == 0:
+                yield f'data: {json.dumps({"success": True, "message": _t("msg.flash_success"), "output": output, "verified": verify})}\n\n'
+                try:
+                    from shared import ws_broadcast
+                    ws_broadcast('flash_complete', {'message': _t('msg.flash_success')})
+                    from routes_notifications import push_notification
+                    push_notification('flash_complete', _t('msg.flash_success'), '', 'success')
+                except Exception:
+                    pass
+            else:
+                yield f'data: {json.dumps({"success": False, "error": _t("msg.flash_failed"), "output": output})}\n\n'
+                try:
+                    from shared import ws_broadcast
+                    ws_broadcast('flash_failed', {'error': _t('msg.flash_failed')})
+                    from routes_notifications import push_notification
+                    push_notification('flash_failed', _t('msg.flash_failed'), '', 'error')
+                except Exception:
+                    pass
             return
 
         if flash_mode == 'DFU':
@@ -2474,6 +2694,7 @@ def flash_firmware():
 
 # ==================== HOST固件安装 API ====================
 @firmware_bp.route('/api/firmware/install-host', methods=['POST'])
+@feature_guard('firmware_flash')
 def install_host_firmware():
     """安装固件到主板 MCU（通过 HOST 设备烧录）（SSE 流式输出）"""
     req_data = request.get_json(silent=True) or {}
@@ -2715,6 +2936,7 @@ def remote_browse():
 
 # ==================== BL固件烧录 API ====================
 @firmware_bp.route('/api/firmware/bl/detect')
+@feature_guard('firmware_flash')
 def detect_bl_programmers():
     """只读检测 BL 烧录工具与 ST-Link；DFU/BOOTSEL 由通用设备接口提供。"""
     try:
@@ -2775,6 +2997,7 @@ def get_bl_address_options():
 
 
 @firmware_bp.route('/api/firmware/bl/flash', methods=['POST'])
+@feature_guard('firmware_flash')
 def flash_bl_firmware():
     """烧录BL固件 (Katapult/Bootloader)"""
     if not _bl_flash_lock.acquire(blocking=False):

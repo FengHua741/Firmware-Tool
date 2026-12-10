@@ -410,6 +410,7 @@ def index():
 
 # ==================== 系统资源 API ====================
 @system_bp.route('/api/system/resources')
+@feature_guard('resource_monitor')
 def get_system_resources():
     """获取系统资源信息"""
     try:
@@ -1619,6 +1620,7 @@ def verify_mcu_connection_status(uuids):
 
 # ==================== CAN UUID搜索 API ====================
 @system_bp.route('/api/system/can-uuid', methods=['POST'])
+@feature_guard('device_search')
 def search_can_uuid():
     """通过指定CAN接口搜索UUID"""
     data = request.get_json(silent=True) or {}
@@ -1666,6 +1668,7 @@ def search_can_uuid():
 
 # ==================== 摄像头详情 API ====================
 @system_bp.route('/api/system/video')
+@feature_guard('camera')
 def get_video_devices():
     """获取摄像头详细信息（兼容本地/SSH远程模式）"""
     devices = []
@@ -1698,6 +1701,7 @@ def get_video_devices():
 
 # ==================== CAN 烧录搜索 API ====================
 @system_bp.route('/api/firmware/detect-can')
+@feature_guard('firmware_flash')
 def detect_can_for_flash():
     """为固件烧录搜索 CAN UUID 设备"""
     iface = request.args.get('iface', 'can0')
@@ -1713,6 +1717,7 @@ def detect_can_for_flash():
 
 # ==================== ID搜索 API ====================
 @system_bp.route('/api/system/ids')
+@feature_guard('device_search')
 def get_all_ids():
     """获取所有ID信息"""
     try:
@@ -1904,6 +1909,7 @@ def _frontend_web_roots(frontend_name):
 
 
 @system_bp.route('/api/system/services', methods=['GET'])
+@feature_guard('service_control')
 def get_available_services():
     """获取系统中实际安装的服务及其状态（优先通过 Moonraker API 动态发现）"""
     # 核心服务（始终检查）
@@ -2060,6 +2066,7 @@ def get_available_services():
 
 
 @system_bp.route('/api/system/service', methods=['POST'])
+@feature_guard('service_control')
 def control_service():
     """控制服务（启动/停止/重启）"""
     data = request.get_json(silent=True) or {}
@@ -2095,6 +2102,7 @@ def control_service():
 
 # ==================== CAN 总线拓扑 API ====================
 @system_bp.route('/api/system/can-topology')
+@feature_guard('device_search')
 def can_topology():
     """获取 CAN 总线拓扑数据：接口信息 + 设备列表 + 连接状态"""
     iface = request.args.get('iface', 'can0').strip()

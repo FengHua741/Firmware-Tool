@@ -14,8 +14,10 @@ from shared import (
     run_cmd, is_ssh_mode,
     expand_klipper_path, sudo_write_file, sudo_mkdir,
     SSHManager, public_config, normalize_host_value,
-    safe_error,
+    safe_error, error_type_of, feature_guard, path_join,
 )
+from i18n import error_payload, message_payload, translate as _t
+from platform_support import IS_WINDOWS
 import shared
 from routes_system import _ssh_connection_status, _update_ssh_disconnect_status, _normalize_service_name
 
@@ -141,50 +143,100 @@ def handle_config():
 
 # ==================== SSH 远程连接 API ====================
 def _detect_ssh_error_type(message):
-    """根据连接错误返回稳定的前端处理类型。"""
-    msg = str(message or '')
-    if '主机密钥' in msg or 'Host key' in msg:
-        return 'host_key_mismatch'
-    if '被远端重置' in msg or 'protocol banner' in msg or 'Connection reset' in msg:
-        return 'connection_reset'
-    if '端口未开放' in msg or 'Connection refused' in msg:
-        return 'connection_refused'
-    if '无法到达' in msg or 'No route to host' in msg:
-        return 'no_route'
-    if '连接超时' in msg or 'timed out' in msg:
-        return 'timeout'
-    if '认证失败' in msg or 'Authentication failed' in msg:
-        return 'auth_failed'
-    return None
+    """根据连接错误返回稳定的前端处理类型（R7 第 3 条：失败原因分类）。
+
+    分类码定义在 ``ssh_manager.ERROR_CODES``，前端按码给出不同的可操作提示，
+    不再统一报「连接失败」。
+    """
+    from ssh_manager import classify_error
+    code = classify_error(message)
+    return None if code == 'unknown' else code
 
 
 @settings_bp.route('/api/settings/ssh-credentials', methods=['GET', 'POST'])
 def handle_ssh_credentials():
     """设置或查询 SSH 凭据（加密存储）"""
-    from ssh_manager import save_credential, load_credential, has_credential, clear_credentials
+    from ssh_manager import (
+        save_credential, has_credential, clear_credentials,
+        clear_host_keys, credentials_storage_info, get_host_key_updates,
+    )
 
     if request.method == 'GET':
+        # 同时告知凭据存放位置与保护方式（R7 第 4 条）
         return jsonify({
             'has_ssh_password': has_credential('ssh_password'),
-            'has_sudo_password': has_credential('sudo_password')
+            'has_sudo_password': has_credential('sudo_password'),
+            'storage': credentials_storage_info(),
+            'host_key_updates': get_host_key_updates(),
         })
-    else:
-        data = request.get_json(silent=True) or {}
-        if data.get('clear_all'):
-            clear_credentials()
-            return jsonify({'success': True, 'message': '凭据已清除'})
-        if data.get('clear_host_keys'):
-            from ssh_manager import clear_host_keys
-            ok, msg = clear_host_keys()
-            return jsonify({'success': ok, 'message': msg})
-        try:
-            if data.get('ssh_password') is not None:
-                save_credential('ssh_password', _clean_secret(data['ssh_password'], 'SSH 密码'))
-            if data.get('sudo_password') is not None:
-                save_credential('sudo_password', _clean_secret(data['sudo_password'], 'sudo 密码'))
-        except ValueError as e:
-            return jsonify({'success': False, 'error': safe_error(e)}), 400
-        return jsonify({'success': True, 'message': '凭据已保存'})
+
+    data = request.get_json(silent=True) or {}
+    if data.get('clear_all'):
+        removed = clear_credentials()
+        payload = message_payload('msg.credentials_cleared')
+        payload['removed_files'] = removed
+        return jsonify(payload)
+    if data.get('clear_host_keys'):
+        ok, msg = clear_host_keys()
+        return jsonify({'success': ok, 'message': msg})
+    try:
+        if data.get('ssh_password') is not None:
+            save_credential('ssh_password', _clean_secret(data['ssh_password'], 'SSH 密码'))
+        if data.get('sudo_password') is not None:
+            save_credential('sudo_password', _clean_secret(data['sudo_password'], 'sudo 密码'))
+    except ValueError as e:
+        return jsonify({'success': False, 'error': safe_error(e)}), 400
+    return jsonify(message_payload('msg.credentials_saved'))
+
+
+@settings_bp.route('/api/settings/ssh-reset', methods=['POST'])
+def reset_ssh_device():
+    """一键重置该设备的连接凭据（R7 第 2 条）。
+
+    清除 known_hosts 中该主机的条目 + 已保存的密码/私钥缓存，并断开现有连接。
+    重置后可立即重连，**不需要重启工具**；``reconnect=true`` 时顺带完成重连。
+
+    请求体（均可省略）::
+
+        {"host": "192.168.1.100", "port": 22,
+         "clear_passwords": true, "reconnect": true}
+
+    省略 host 时使用当前配置的 SSH 主机。
+    """
+    from ssh_manager import reset_device_credentials
+
+    data = request.get_json(silent=True) or {}
+    host = normalize_host_value(data.get('host') or config.get('ssh_host', ''))
+    try:
+        port = _coerce_port(data.get('port') or config.get('ssh_port', 22), 'SSH 端口')
+    except ValueError as e:
+        return jsonify({'success': False, 'error': safe_error(e)}), 400
+    clear_passwords = data.get('clear_passwords', True)
+
+    ok, detail = reset_device_credentials(host or None, port, bool(clear_passwords))
+    if not ok:
+        return jsonify(error_payload('err.credential_reset_failed')), 500
+
+    payload = message_payload('msg.device_credentials_reset', host=host or '-')
+    payload['detail'] = detail
+
+    if data.get('reconnect') and is_ssh_mode():
+        # 密码已被清除时无法自动重连，明确告知而不是静默失败
+        if clear_passwords:
+            payload['reconnect'] = {
+                'attempted': False,
+                'reason': _t('msg.reenter_password_required'),
+            }
+        else:
+            manager = SSHManager.get_instance()
+            success, message = manager.force_reconnect()
+            payload['reconnect'] = {
+                'attempted': True,
+                'success': success,
+                'message': message,
+                'error_type': None if success else _detect_ssh_error_type(message),
+            }
+    return jsonify(payload)
 
 
 @settings_bp.route('/api/settings/resolve-paths', methods=['GET'])
@@ -292,6 +344,12 @@ def get_ssh_connection_status():
         status['mode'] = config.get('connection_mode', 'ssh')
         status['last_disconnect_time'] = _ssh_connection_status.get('last_disconnect_time')
         status['reconnect_attempts'] = _ssh_connection_status.get('reconnect_attempts', 0)
+        # R7 第 1 条：密钥变化时在页面提示「该设备密钥已变化（疑似重刷系统）」
+        rotated = manager.consume_host_key_rotation()
+        if rotated:
+            status['host_key_rotated'] = rotated
+            status['host_key_rotated_message'] = _t(
+                'msg.host_key_rotated', host=rotated.get('host', ''))
         return jsonify(status)
     except Exception as e:
         return jsonify({
@@ -571,6 +629,7 @@ def get_usb_can_count():
 
 # ==================== CAN 配置 API ====================
 @settings_bp.route('/api/system/can-config', methods=['GET'])
+@feature_guard('can_interface_config')
 def get_can_config():
     """获取当前CAN配置（三模式自适应）"""
     try:
@@ -605,6 +664,7 @@ def get_can_config():
 
 
 @settings_bp.route('/api/system/can-config', methods=['POST'])
+@feature_guard('can_interface_config')
 def set_can_config():
     """设置CAN配置（三模式自适应，支持自动生成）"""
     try:
@@ -749,6 +809,7 @@ iface can0 can static
 
 
 @settings_bp.route('/api/system/can-diagnose', methods=['GET'])
+@feature_guard('can_interface_config')
 def diagnose_can_network():
     """诊断CAN网络状态"""
     try:
@@ -855,6 +916,7 @@ def diagnose_can_network():
 
 
 @settings_bp.route('/api/system/can-repair', methods=['POST'])
+@feature_guard('can_interface_config')
 def repair_can_network():
     """修复CAN网络"""
     try:
@@ -984,6 +1046,7 @@ def handle_timezone():
 
 # ==================== 服务管理 API ====================
 @settings_bp.route('/api/settings/service/<action>', methods=['POST'])
+@feature_guard('service_control')
 def manage_service(action):
     """管理服务"""
     valid_actions = ['restart', 'stop', 'start', 'status']

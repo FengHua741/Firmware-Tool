@@ -21,19 +21,19 @@
                 </button>
             </div>
             <nav class="sidebar-nav">
-                <a href="#" class="nav-item active" data-page="resources">
+                <a href="#" class="nav-item active" data-page="resources" data-feature-any="resource_monitor,device_search">
                     <span class="nav-icon">📊</span>
                     <span data-i18n="nav.resources">系统资源</span>
                 </a>
-                <a href="#" class="nav-item" data-page="firmware">
+                <a href="#" class="nav-item" data-page="firmware" data-feature-any="firmware_flash,dfu_flash,firmware_compile">
                     <span class="nav-icon">🔨</span>
                     <span data-i18n="nav.firmware">固件编译与烧录</span>
                 </a>
-                <a href="#" class="nav-item" data-page="firmware-update">
+                <a href="#" class="nav-item" data-page="firmware-update" data-feature-any="firmware_update">
                     <span class="nav-icon">🔄</span>
                     <span data-i18n="nav.firmware_update">固件更新</span>
                 </a>
-                <a href="#" class="nav-item" data-page="config">
+                <a href="#" class="nav-item" data-page="config" data-feature-any="board_config">
                     <span class="nav-icon">📁</span>
                     <span data-i18n="nav.config">配置管理</span>
                 </a>
@@ -42,7 +42,7 @@
                     <span data-i18n="nav.settings">系统设置</span>
                 </a>
                 <div style="border-top:1px solid var(--border-color); margin:8px 0;"></div>
-                <a href="#" class="nav-item" data-page="config-generator">
+                <a href="#" class="nav-item" data-page="config-generator" data-feature-any="config_generator">
                     <span class="nav-icon">📝</span>
                     <span data-i18n="nav.config_generator">配置生成器</span>
                 </a>
@@ -79,7 +79,7 @@
                         <div id="sshConnectionContent" style="display:flex; align-items:center; justify-content:space-between; padding:8px 14px; border-radius:6px; font-size:13px;"></div>
                     </div>
                     <!-- Row 1: 实时资源监控 (Span 2) + 网络状态 -->
-                    <div class="card resource-monitor">
+                    <div class="card resource-monitor" data-feature="resource_monitor">
                         <div class="card-header"><h3 data-i18n="card.resource_monitor">实时资源监控</h3></div>
                         <div class="card-body">
                             <div id="flyosVersionBar" class="flyos-version-bar" style="display:none;">
@@ -119,7 +119,7 @@
                         </div>
                     </div>
 
-                    <div class="card" style="margin-top:12px;">
+                    <div class="card" style="margin-top:12px;" data-feature="resource_monitor">
                         <div class="card-header"><h3 data-i18n="card.network">网络状态</h3></div>
                         <div class="card-body">
                             <div id="networkInterfaces"><p class="empty">加载中...</p></div>
@@ -150,7 +150,7 @@
                         </div>
                     </div>
 
-                    <div class="card" style="margin-top:12px;">
+                    <div class="card" style="margin-top:12px;" data-feature="camera">
                         <div class="card-header">
                             <h3 data-i18n="card.camera">摄像头</h3>
                             <button class="btn btn-sm btn-primary" onclick="searchCamera()" data-i18n="btn.search">搜索</button>
@@ -165,16 +165,16 @@
                         <div class="card-header">
                             <h3 data-i18n="card.can_bus">CAN 总线</h3>
                             <div style="display:flex;gap:6px;">
-                                <button class="btn btn-sm btn-info" onclick="diagnoseCanNetwork()" title="诊断CAN网络状态" data-i18n="btn.diagnose">诊断</button>
+                                <button class="btn btn-sm btn-info" onclick="diagnoseCanNetwork()" data-i18n-title="btn.diagnose" data-feature="can_interface_config" data-i18n="btn.diagnose">诊断</button>
                                 <button class="btn btn-sm btn-secondary" onclick="loadCanHostConfig()" data-i18n="btn.refresh">刷新</button>
                             </div>
                         </div>
-                        <div class="card-body can-section">
+                        <div class="card-body can-section" data-feature="can_interface_config">
                             <div class="can-section-header">上位机 CAN 配置</div>
                             <div id="canHostConfigBody"><p class="empty">加载中...</p></div>
                         </div>
                         <hr class="can-divider">
-                        <div class="card-body can-section">
+                        <div class="card-body can-section" data-feature="device_search">
                             <div class="can-section-header">CAN 设备 UUID 搜索</div>
                             <div class="device-card-actions">
                                 <select id="canIfaceSelect" class="form-control">
@@ -208,7 +208,7 @@
                 </div>
 
                 <!-- 编译配置区域 -->
-                <div class="card">
+                <div class="card" data-feature="firmware_compile">
                     <div class="card-header"><h3 data-i18n="card.compile_config">🔧 编译配置</h3></div>
                     <div class="card-body">
                         <!-- 模式切换 -->
@@ -346,7 +346,7 @@
                 </div>
 
                 <!-- 烧录区域 -->
-                <div class="card">
+                <div class="card" data-feature="firmware_flash">
                     <div class="card-header"><h3 data-i18n="card.flash_firmware">💾 烧录固件</h3></div>
                     <div class="card-body">
                         <div class="form-row">
@@ -435,7 +435,7 @@
                 </div>
 
                 <!-- BL 烧录区域（可展开） -->
-                <div class="expandable-section">
+                <div class="expandable-section" data-feature="firmware_flash">
                     <div class="expandable-header" onclick="toggleBlFlashSection()">
                         <span>🔥 BL (Bootloader) 烧录选项</span>
                         <span id="blFlashToggle">▼</span>
@@ -498,7 +498,7 @@
                     </div>
                 </div>
 
-                <div class="card" style="margin-top:20px;">
+                <div class="card" style="margin-top:20px;" data-feature="firmware_compile">
                     <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;">
                         <h3>📜 <span data-i18n="firmware.history">编译历史</span></h3>
                         <button class="btn btn-secondary" onclick="loadFirmwareHistory()" style="font-size:12px;padding:4px 10px;"><i class="fas fa-sync-alt"></i></button>
@@ -725,7 +725,7 @@
                 </div>
 
                 <!-- 配置备份 -->
-                <div class="card" style="margin-top:16px;">
+                <div class="card" style="margin-top:16px;" data-feature="backup_restore">
                     <div class="card-header">
                         <h3 data-i18n="card.config_backup">配置备份</h3>
                         <div style="display:flex;gap:6px;align-items:center;">
@@ -856,7 +856,7 @@
                     </div>
                 </div>
 
-                <div class="card">
+                <div class="card" data-feature="service_control">
                     <div class="card-header"><h3 data-i18n="card.service_mgmt">🔧 服务管理</h3></div>
                     <div class="card-body">
                         <div id="serviceList" class="service-grid">
@@ -896,12 +896,77 @@
                     </div>
                 </div>
 
+                <!-- R6：局域网访问开关 + 地址显示 -->
+                <div class="card" style="margin-top:20px;">
+                    <div class="card-header"><h3>🌐 <span data-i18n="card.access">访问方式</span></h3></div>
+                    <div class="card-body">
+                        <div class="form-row" style="align-items:center;gap:12px;">
+                            <label class="form-label" style="margin-bottom:0;cursor:pointer;display:flex;align-items:center;gap:8px;">
+                                <input type="checkbox" id="lanAccessToggle" onchange="toggleLanAccess(this)">
+                                <span data-i18n="form.lan_access">局域网访问</span>
+                            </label>
+                            <span id="lanAccessStatus" style="font-size:13px;color:var(--text-secondary);"></span>
+                        </div>
+                        <p style="margin:8px 0 12px;font-size:12px;color:var(--text-secondary);line-height:1.6;" data-i18n="settings.lan_access_hint">打开后监听 0.0.0.0，同一局域网内的手机和其他电脑都能访问本页面（不设登录认证，请仅在可信网络中开启）。关闭则只有本机可访问。</p>
+                        <div id="serverAddresses" class="info-grid"></div>
+                    </div>
+                </div>
+
+                <!-- R7：SSH 凭据与主机密钥 -->
+                <div class="card" style="margin-top:20px;" data-feature-any="firmware_flash,firmware_compile">
+                    <div class="card-header"><h3>🔑 <span data-i18n="card.credentials">SSH 凭据与主机密钥</span></h3></div>
+                    <div class="card-body">
+                        <p style="margin:0 0 12px;font-size:12px;color:var(--text-secondary);line-height:1.6;" data-i18n="settings.reset_device_hint">设备重刷系统后 SSH 主机密钥会变化，工具会自动更新并继续连接。</p>
+                        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                            <button class="btn btn-warning" onclick="resetDeviceCredentials()" id="btnResetDeviceCreds" data-i18n="btn.reset_device_credentials">一键重置该设备连接凭据</button>
+                            <button class="btn btn-secondary" onclick="clearHostKeys()" data-i18n="btn.clear_host_keys">清除主机密钥</button>
+                            <span id="credResetResult" style="font-size:13px;"></span>
+                        </div>
+                        <div id="credStorageInfo" style="margin-top:12px;font-size:12px;color:var(--text-secondary);line-height:1.6;"></div>
+                    </div>
+                </div>
+
+                <!-- R4：通知自动清理 -->
+                <div class="card" style="margin-top:20px;">
+                    <div class="card-header"><h3>🔔 <span data-i18n="card.notifications">通知清理</span></h3></div>
+                    <div class="card-body">
+                        <p style="margin:0 0 12px;font-size:12px;color:var(--text-secondary);" data-i18n="settings.notification_hint">站内通知按「保留天数 / 最多条数」自动淘汰，无需人工清理。</p>
+                        <div class="form-row">
+                            <div class="form-group" style="max-width:160px;">
+                                <label class="form-label" data-i18n="form.retention_days">保留天数</label>
+                                <input type="number" class="form-control" id="notifRetentionDays" min="1" max="3650" value="30">
+                            </div>
+                            <div class="form-group" style="max-width:160px;">
+                                <label class="form-label" data-i18n="form.max_items">最多条数</label>
+                                <input type="number" class="form-control" id="notifMaxItems" min="1" max="5000" value="500">
+                            </div>
+                            <div class="form-group" style="align-self:flex-end;">
+                                <button class="btn btn-primary" onclick="saveNotificationSettings()" data-i18n="btn.save">保存</button>
+                            </div>
+                        </div>
+                        <span id="notifSettingsResult" style="font-size:13px;"></span>
+                    </div>
+                </div>
+
+                <!-- 运行环境自检：本地模式四项能力的前置条件 -->
+                <div class="card" style="margin-top:20px;">
+                    <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;">
+                        <h3>🧪 <span data-i18n="card.environment">运行环境自检</span></h3>
+                        <button class="btn btn-secondary" onclick="loadEnvironmentInfo()" style="font-size:12px;padding:4px 10px;" data-i18n="btn.refresh">刷新</button>
+                    </div>
+                    <div class="card-body">
+                        <div id="environmentInfo" class="info-grid"></div>
+                    </div>
+                </div>
+
                 <div class="card" style="margin-top:20px;">
                     <div class="card-header"><h3>🌐 <span data-i18n="settings.language">语言 / Language</span></h3></div>
                     <div class="card-body">
+                        <!-- 选项由 I18n 按 /api/i18n/languages 动态渲染（新增语种不改 HTML） -->
                         <select id="langSelect" class="form-control" style="max-width:200px;" onchange="I18n.setLang(this.value)">
-                            <option value="zh-CN">中文</option>
+                            <option value="zh-CN">中文（简体）</option>
                             <option value="en">English</option>
+                            <option value="ru">Русский</option>
                         </select>
                     </div>
                 </div>
@@ -1295,9 +1360,10 @@
         </div>
     </div>
 
-    <script src="/static/js/i18n.js?v=20260724a"></script>
-    <script src="/static/js/notifications.js?v=20260724a"></script>
-    <script src="/static/js/app.js?v=20260829b"></script>
+    <script src="/static/js/i18n.js?v=20261210a"></script>
+    <script src="/static/js/features.js?v=20261210a"></script>
+    <script src="/static/js/notifications.js?v=20261210a"></script>
+    <script src="/static/js/app.js?v=20261210a"></script>
     <script src="/static/js/mcu-presets.js?v=20260320f"></script>
     <script src="/static/js/config-manager.js?v=20260829a"></script>
     <script src="/static/js/firmware-compile.js?v=20261113a"></script>

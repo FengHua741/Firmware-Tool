@@ -9,7 +9,7 @@ import json
 from shared import (
     config, logger, BASE_DIR, BOARD_CONFIGS_DIR,
     sanitize_manufacturer, sanitize_config_id,
-    safe_error,
+    safe_error, feature_guard,
 )
 
 firmware_update_bp = Blueprint('firmware_update', __name__, url_prefix='/api/firmware-update')
@@ -29,6 +29,7 @@ def _path_in_update_dir(path, manufacturer):
 
 
 @firmware_update_bp.route('/configs', methods=['GET'])
+@feature_guard('firmware_update')
 def list_firmware_update_configs():
     """列出所有固件更新配置"""
     try:

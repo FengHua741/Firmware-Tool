@@ -644,6 +644,7 @@ def _delete_backup_files(backup_id):
 
 
 @backup_bp.route('/api/backup/config', methods=['POST'])
+@feature_guard('backup_restore')
 def create_backup():
     """将整个 Klipper config 目录打包为 ZIP。"""
     try:
@@ -673,6 +674,7 @@ def create_backup():
 
 
 @backup_bp.route('/api/backup/list')
+@feature_guard('backup_restore')
 def list_backups():
     """列出所有新旧格式备份。"""
     try:
@@ -715,6 +717,7 @@ def download_backup(backup_id):
 
 
 @backup_bp.route('/api/backup/rollback', methods=['POST'])
+@feature_guard('backup_restore')
 def rollback_backup():
     """恢复整目录 ZIP；旧版备份只恢复 printer.cfg。"""
     try:
@@ -822,6 +825,7 @@ def _prune_old_backups(max_count):
 
 
 @backup_bp.route('/api/backup/diff', methods=['POST'])
+@feature_guard('backup_restore')
 def diff_backups():
     """对比 ZIP/旧备份中的 printer.cfg。"""
     try:
