@@ -14,28 +14,40 @@ import re
 import json
 import secrets
 import time
-import pwd
 import base64
 import logging
+import logging.handlers
 import sys
 from urllib.parse import urlsplit
+
+# 跨平台支持层（R1）：路径、用户、工具查找、日志位置都走这里
+from platform_support import (
+    IS_WINDOWS,
+    bundle_dir,
+    harden_file,
+    iter_local_home_candidates,
+    local_owner_info,
+    log_file_path,
+    remote_join,
+)
+import feature_flags
+from i18n import error_payload, message_payload, translate as _t
 
 # 导入主板配置
 from board_config_loader import load_all_boards, load_board_config, get_manufacturers, get_board_types, get_bl_firmwares
 from kconfig_can_parser import parse_can_options
-from ssh_manager import run_cmd, run_cmd_check, run_cmd_stream, path_exists, get_file_size, list_dir, is_ssh_mode, is_fast_remote, download_firmware_from_remote, upload_bl_firmware_for_remote, cleanup_remote_bl_dir, SSHManager
+from ssh_manager import run_cmd, run_cmd_check, run_cmd_stream, path_exists, get_file_size, list_dir, is_ssh_mode, is_fast_remote, download_firmware_from_remote, upload_bl_firmware_for_remote, cleanup_remote_bl_dir, SSHManager, SshFailure
 
-# 配置日志
+# 配置日志：位置由 platform_support 决定（Windows 下为 %LOCALAPPDATA%）
 _log_handlers = [logging.StreamHandler()]
+LOG_PATH = log_file_path()
 try:
-    _file_handler = logging.FileHandler('/tmp/firmware-tool.log')
-    try:
-        os.chmod('/tmp/firmware-tool.log', 0o600)
-    except OSError:
-        pass
+    _file_handler = logging.handlers.RotatingFileHandler(
+        LOG_PATH, maxBytes=2 * 1024 * 1024, backupCount=3, encoding='utf-8')
+    harden_file(LOG_PATH)
     _log_handlers.append(_file_handler)
-except PermissionError:
-    pass  # 无权限写 /tmp 时仅输出到控制台
+except OSError:
+    pass  # 无权限写日志文件时仅输出到控制台
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
@@ -62,7 +74,9 @@ CAN_BITRATES = {
 BITRATE_VALUES = sorted(CAN_BITRATES.keys(), reverse=True)  # [1000000, 500000, 250000]
 
 # ==================== Flask 应用初始化 ====================
-app = Flask(__name__, static_folder='../static')
+# 打包后静态资源在解包目录里，不能用相对路径 '../static'
+STATIC_DIR = os.path.join(bundle_dir(), 'static')
+app = Flask(__name__, static_folder=STATIC_DIR)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
 
 @app.after_request
@@ -95,10 +109,41 @@ def add_security_headers(response):
 
 def safe_error(e):
     """错误脱敏：业务校验类异常返回原文（截断），其余返回通用消息，详细原因仅记日志。"""
+    if isinstance(e, SshFailure):
+        return e.message[:500]
     if isinstance(e, (ValueError, ConnectionError, subprocess.TimeoutExpired)):
         return str(e)[:500]
     logger.warning(f"接口异常（响应已脱敏）: {e!r}")
-    return '服务器内部错误'
+    return _t('err.internal')
+
+
+def error_type_of(e):
+    """给前端的稳定错误分类码（SSH 失败分类见 ssh_manager.ERROR_CODES）。"""
+    if isinstance(e, SshFailure):
+        return e.code
+    from ssh_manager import classify_error
+    return classify_error(e)
+
+
+def feature_guard(name):
+    """路由装饰器：当前模式下功能被裁剪时，直接返回明确错误（R2）。
+
+    不是 404 —— 404 会让前端以为接口不存在；这里返回 409 + ``feature_disabled``，
+    前端据此隐藏入口。配合 ``/api/features``，页面不会出现死链或空白面板。
+    """
+    from functools import wraps
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            if not feature_flags.feature_enabled(name, config):
+                payload = error_payload('err.feature_disabled', feature=name)
+                payload['error_type'] = 'feature_disabled'
+                payload['feature'] = name
+                return jsonify(payload), 409
+            return view(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
 @app.errorhandler(Exception)
@@ -121,8 +166,11 @@ CONFIGS_DIR = BOARD_CONFIGS_DIR
 # 默认配置
 DEFAULT_CONFIG = {
     'port': 9999,
-    # 默认监听所有网卡，方便像 Fluidd 一样通过设备 IP 或主机名访问。
-    'bind_host': '0.0.0.0',
+    # R6：默认只监听本机，由「局域网访问」开关决定是否监听 0.0.0.0。
+    'bind_host': '127.0.0.1',
+    'lan_access': False,
+    'auto_open_browser': True,
+    'tray_icon': True,
     'klipper_path': '~/klipper',
     'katapult_path': '~/katapult',
     'json_repo_url': '',  # JSON配置仓库地址
@@ -135,32 +183,63 @@ DEFAULT_CONFIG = {
     'ssh_port': 22,
     'ssh_user': '',
     'sudo_mode': 'password',  # 'nopasswd' 或 'password'
+    # R7：主机密钥变化时自动更新信任并继续连接
+    'auto_trust_host_key': True,
+    # R5：界面与后端提示语言（zh-CN / en / ru）
+    'language': 'zh-CN',
+    # R4：通知自动清理上限
+    'notifications': {
+        'retention_days': 30,
+        'max_items': 500,
+    },
+    # R2：本地模式功能开关覆盖（留空用内置默认）
+    'local_features': {},
+    # 本地 CAN 适配器（Windows 没有 ip link，需显式声明）
+    # 例: [{"name": "can0", "bustype": "slcan", "channel": "COM5", "bitrate": 1000000}]
+    'can_adapters': [],
     # 安全开关默认保持兼容；需要收紧时可在 config.json 或环境变量中启用
     'allowed_origins': [],
     'api_token': '',
     'require_csrf': True,
 }
 
+def _merge_defaults(target):
+    """补齐缺失的默认项（含一层嵌套 dict，如 notifications）。"""
+    import copy
+    for key, value in DEFAULT_CONFIG.items():
+        if key not in target:
+            target[key] = copy.deepcopy(value)
+        elif isinstance(value, dict) and isinstance(target[key], dict):
+            for sub_key, sub_value in value.items():
+                target[key].setdefault(sub_key, sub_value)
+    return target
+
+
 def load_config():
     """加载配置"""
     if os.path.exists(CONFIG_PATH):
         try:
             with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
-                config = json.load(f)
-                # 合并默认配置
-                for key, value in DEFAULT_CONFIG.items():
-                    if key not in config:
-                        config[key] = value
-                return config
+                loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                raise ValueError('配置文件根节点必须是 JSON 对象')
+            return _merge_defaults(loaded)
         except Exception as e:
             logger.error(f"加载配置失败: {e}")
-    return DEFAULT_CONFIG.copy()
+    import copy
+    return copy.deepcopy(DEFAULT_CONFIG)
 
 def save_config(config):
-    """保存配置"""
+    """保存配置（先写临时文件再替换，避免写坏配置）"""
     try:
-        with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        tmp_path = CONFIG_PATH + '.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, CONFIG_PATH)
+        harden_file(CONFIG_PATH)
         return True
     except Exception as e:
         logger.error(f"保存配置失败: {e}")
@@ -203,12 +282,8 @@ if _legacy_fast_mode or _legacy_fast_keys:
             logger.info('已清理旧版 FAST-SSH 遗留配置字段')
     else:
         logger.warning('旧版 FAST-SSH 配置清理后无法写回配置文件')
-# 配置文件权限：仅属主可读写（可能包含 api_token 等敏感配置）
-for _cfg_path in (CONFIG_PATH,):
-    try:
-        os.chmod(_cfg_path, 0o600)
-    except OSError:
-        pass
+# 配置文件权限：POSIX 下仅属主可读写（可能包含 api_token 等敏感配置）
+harden_file(CONFIG_PATH)
 # 收紧 SSH 凭据目录/文件权限（700/600）
 try:
     from ssh_manager import _ensure_credentials_dir as _ensure_creds
@@ -335,93 +410,56 @@ def public_config(raw_config=None):
 # ==================== 工具函数 ====================
 
 def _get_fallback_user_home():
-    """在没有检测到 Klipper 目录时返回动态的用户/家目录。
-
-    不依赖任何特定用户名，优先选择现有的非 root 用户，再回退到当前进程用户。
-    """
-    try:
-        users = sorted(
-            (entry for entry in pwd.getpwall()
-             if entry.pw_uid >= 1000
-             and entry.pw_name not in ('nobody', 'nogroup')
-             and entry.pw_dir),
-            key=lambda entry: entry.pw_uid,
-        )
-        for entry in users:
-            if os.path.isdir(entry.pw_dir):
-                return entry.pw_name, entry.pw_dir
-    except (OSError, KeyError):
-        pass
-
-    try:
-        entry = pwd.getpwuid(os.getuid())
-        if entry.pw_dir:
-            return entry.pw_name, entry.pw_dir
-    except (KeyError, OSError):
-        pass
-
-    home_dir = os.path.expanduser('~') or '/root'
-    user_name = os.environ.get('USER') or os.path.basename(home_dir) or 'root'
-    return user_name, home_dir
+    """没有检测到 Klipper 目录时返回动态的用户/家目录（跨平台，不依赖 pwd）。"""
+    return local_owner_info()
 
 
 def get_klipper_owner(klipper_path=None):
-    """获取 Klipper 安装用户的用户名和家目录"""
+    """获取 Klipper 安装用户的用户名和家目录。
+
+    SSH 模式：解析远端 SSH 用户的 home（远端始终是 POSIX 路径）。
+    本地模式：Windows 下就是当前用户；POSIX 下沿用按文件属主判断的旧逻辑。
+    """
     if not klipper_path:
         klipper_path = config.get('klipper_path', '~/klipper')
 
-    # SSH 模式: 通过远程命令获取 SSH 用户的 home 目录
+    # ---- SSH 模式：远端 home ----
     if is_ssh_mode():
         ssh_user = config.get('ssh_user', 'root')
-        # FlyOS-Fast 由 SSH 建连后自动识别，Klipper 约定安装在 /data。
+        # FlyOS-Fast 由 SSH 建连后自动识别，Klipper 约定安装在 /data
         if is_fast_remote() and path_exists('/data/klipper'):
             return ssh_user, '/data'
         try:
-            result = run_cmd(f'eval echo ~{ssh_user}', shell=True, capture_output=True, text=True, timeout=5)
-            remote_home = result.stdout.strip()
+            result = run_cmd(f'eval echo ~{ssh_user}', shell=True,
+                             capture_output=True, text=True, timeout=10)
+            remote_home = (result.stdout or '').strip()
             if remote_home and remote_home != f'~{ssh_user}':
                 return ssh_user, remote_home
         except Exception:
             pass
-        # 回退: 根据用户名推断 home 目录
         if ssh_user == 'root':
             return 'root', '/root'
         return ssh_user, f'/home/{ssh_user}'
 
-    # 本地模式
+    # ---- 本地模式 ----
     if klipper_path.startswith('~'):
-        # /data/klipper 优先：FAST/嵌入式系统的常见安装路径
-        if path_exists('/data/klipper'):
-            klipper_path = '/data/klipper'
-        else:
-            for user_dir in list_dir('/home'):
-                candidate = os.path.join('/home', user_dir, 'klipper')
-                if path_exists(candidate):
-                    klipper_path = candidate
-                    break
-    if path_exists(klipper_path):
-        try:
-            stat_info = os.stat(klipper_path)
-            pw = pwd.getpwuid(stat_info.st_uid)
-            # 如果 klipper 在 /data 下，使用 /data 作为基目录
-            if klipper_path.startswith('/data/'):
-                return pw.pw_name, '/data'
-            return pw.pw_name, pw.pw_dir
-        except (KeyError, OSError):
-            pass
-    # 回退时也检查 /data/klipper
-    if path_exists('/data/klipper'):
-        try:
-            stat_info = os.stat('/data/klipper')
-            pw = pwd.getpwuid(stat_info.st_uid)
-            return pw.pw_name, '/data'
-        except (KeyError, OSError):
-            pass
-    for entry in pwd.getpwall():
-        if entry.pw_uid >= 1000 and entry.pw_name not in ('nobody', 'nogroup'):
-            candidate = os.path.join(entry.pw_dir, 'klipper')
-            if path_exists(candidate):
-                return entry.pw_name, entry.pw_dir
+        for home in iter_local_home_candidates():
+            candidate = os.path.join(home, 'klipper')
+            if os.path.isdir(candidate):
+                klipper_path = candidate
+                break
+    if os.path.exists(klipper_path):
+        user, home = local_owner_info(klipper_path)
+        # Klipper 装在 /data 下时（FlyOS/嵌入式），基目录用 /data
+        if not IS_WINDOWS and str(klipper_path).startswith('/data/'):
+            return user, '/data'
+        return user, home
+    if not IS_WINDOWS and os.path.isdir('/data/klipper'):
+        user, _home = local_owner_info('/data/klipper')
+        return user, '/data'
+    for home in iter_local_home_candidates():
+        if os.path.isdir(os.path.join(home, 'klipper')):
+            return local_owner_info(os.path.join(home, 'klipper'))[0], home
     return _get_fallback_user_home()
 
 
@@ -434,76 +472,104 @@ def get_moonraker_base_url():
 
 
 def expand_klipper_path(path, force_local=False):
-    """展开 Klipper 路径，处理 systemd root 运行时 ~ 扩展问题
+    """展开 Klipper 路径中的 ``~``。
+
+    * SSH 模式：解析成**远端** POSIX 路径（永远用 ``/``，不受本机是 Windows 影响）。
+    * 本地模式：解析成本机路径（Windows 下即 ``C:\\Users\\<用户>\\klipper``）。
 
     Args:
-        path: 路径字符串，支持 ~ 前缀
-        force_local: 强制使用本地路径解析（用于 Kconfig 解析等需要本地文件的场景）
+        path: 路径字符串，支持 ``~`` 前缀
+        force_local: 强制本地解析（Kconfig 解析等需要本机文件的场景）
     """
-    if not path.startswith('~'):
-        return os.path.expanduser(path)
-    # /data/klipper 优先：FAST/嵌入式系统的常见 klipper 安装路径
-    if os.path.isdir('/data/klipper'):
-        return '/data' + path[1:]
-    # 强制本地模式: 直接搜索本地 /home 下的 klipper 目录
-    if force_local:
-        try:
-            for user_dir in os.listdir('/home'):
-                candidate = os.path.join('/home', user_dir, 'klipper')
-                if os.path.isdir(candidate):
-                    return os.path.join('/home', user_dir) + path[1:]
-        except OSError:
-            pass
-        # 回退: 查找 uid >= 1000 的用户
-        for entry in pwd.getpwall():
-            if entry.pw_uid >= 1000 and entry.pw_name not in ('nobody', 'nogroup'):
-                candidate = os.path.join(entry.pw_dir, 'klipper')
-                if os.path.isdir(candidate):
-                    return entry.pw_dir + path[1:]
-        _, fallback_home = _get_fallback_user_home()
-        return fallback_home + path[1:]
-    # SSH 模式: 使用 SSH 用户的远程 home 目录
-    if is_ssh_mode():
+    raw = str(path or '')
+    if not raw.startswith('~'):
+        # SSH 模式下的绝对路径保持远端写法，不做本机规范化
+        if is_ssh_mode() and not force_local:
+            return raw.replace('\\', '/')
+        return os.path.expanduser(raw)
+
+    suffix = raw[1:]
+
+    # ---- 远端解析 ----
+    if is_ssh_mode() and not force_local:
         if is_fast_remote():
-            return '/data' + path[1:]
+            return remote_join('/data', suffix.lstrip('/\\'))
         ssh_user = config.get('ssh_user', 'root')
-        if ssh_user == 'root':
-            remote_home = '/root'
-        else:
-            remote_home = f'/home/{ssh_user}'
+        remote_home = '/root' if ssh_user == 'root' else f'/home/{ssh_user}'
         try:
-            result = run_cmd(f'eval echo ~{ssh_user}', shell=True, capture_output=True, text=True, timeout=5)
-            resolved = result.stdout.strip()
+            result = run_cmd(f'eval echo ~{ssh_user}', shell=True,
+                             capture_output=True, text=True, timeout=10)
+            resolved = (result.stdout or '').strip()
             if resolved and resolved != f'~{ssh_user}':
                 remote_home = resolved
         except Exception:
             pass
-        return remote_home + path[1:]
-    # 本地模式
-    _, home_dir = get_klipper_owner()
-    return home_dir + path[1:]
+        return remote_join(remote_home, suffix.lstrip('/\\'))
+
+    # ---- 本地解析 ----
+    # /data/klipper 优先：FlyOS / 嵌入式系统的常见安装路径（Windows 上不存在）
+    if not IS_WINDOWS and os.path.isdir('/data/klipper'):
+        return os.path.join('/data', suffix.lstrip('/\\'))
+    for home in iter_local_home_candidates():
+        candidate = os.path.join(home, suffix.lstrip('/\\'))
+        if os.path.isdir(candidate):
+            return candidate
+    _, fallback_home = _get_fallback_user_home()
+    return os.path.join(fallback_home, suffix.lstrip('/\\'))
 
 
 def get_klipper_python_bin(home_dir):
-    """获取 Klipper 的 python 可执行文件路径"""
-    # 首先尝试 klippy-env 虚拟环境
-    venv_python = os.path.join(home_dir, 'klippy-env', 'bin', 'python3')
+    """获取 Klipper 的 python 可执行文件路径。
+
+    本地 Windows 模式下 ``klippy-env`` 不适用，直接返回可用的系统 Python
+    （打包成 exe 后 ``sys.executable`` 是本程序，不能拿来跑脚本）。
+    """
     if is_ssh_mode():
-        # SSH 模式: 通过 SSH 命令快速检查
+        venv_python = remote_join(home_dir, 'klippy-env/bin/python3')
         try:
             manager = SSHManager.get_instance()
-            result = manager.exec_command(f'test -x {venv_python} && echo YES', timeout=3)
+            result = manager.exec_command(f'test -x {venv_python} && echo YES', timeout=10)
             if 'YES' in result.stdout:
                 return venv_python
         except Exception:
             pass
-        # 回退到系统 python
         return '/usr/bin/python3'
-    else:
-        # 本地模式
-        if os.path.exists(venv_python):
-            return venv_python
-        return '/usr/bin/python3'
+
+    if IS_WINDOWS:
+        from local_backend import python_executable
+        return python_executable() or sys.executable
+
+    venv_python = os.path.join(home_dir, 'klippy-env', 'bin', 'python3')
+    if os.path.exists(venv_python):
+        return venv_python
+    return '/usr/bin/python3'
+
+
+def path_join(*parts):
+    """按当前模式拼路径。
+
+    **这是 Windows 移植里最容易踩的坑**：SSH 模式下目标是 Linux，路径必须用 ``/``；
+    但 ``os.path.join`` 在 Windows 上会拼出 ``\\``，远端命令随即失败。
+    凡是拼「远端可能用到」的路径（Klipper 目录、out/、katapult 脚本等）都用本函数。
+    纯本地路径（BASE_DIR 下的仓库资源）继续用 ``os.path.join``。
+    """
+    if is_ssh_mode():
+        return remote_join(*parts)
+    return os.path.join(*parts)
+
+
+def path_basename(path):
+    """取文件名，同时兼容两种分隔符。"""
+    return os.path.basename(str(path or '').replace('\\', '/'))
+
+
+def path_dirname(path):
+    """取父目录；SSH 模式下返回 POSIX 写法。"""
+    text = str(path or '')
+    if is_ssh_mode():
+        import posixpath
+        return posixpath.dirname(text.replace('\\', '/'))
+    return os.path.dirname(text)
 
 
 def sanitize_manufacturer(mfr):
@@ -554,19 +620,25 @@ def sudo_write_file(path, content):
         manager.exec_command(f'rm -f {shlex.quote(tmp_path)}', timeout=5, inject_sudo=False)
         if result.returncode != 0:
             raise Exception(f'写入文件失败 {path}: {result.stderr}')
+    elif IS_WINDOWS:
+        # Windows 本地模式没有 sudo，也没有需要 root 写入的系统文件
+        # （CAN 接口配置等相关功能在本地模式已按 R2 移除）。
+        raise ValueError(_t('err.not_supported_on_windows', action=f'写入系统文件 {path}'))
     else:
-        # 本地模式：保持原有 Popen 方式
+        # POSIX 本地模式：保持原有 Popen 方式
         proc = subprocess.Popen(
             ['sudo', 'tee', path],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE
         )
-        stdout, stderr = proc.communicate(content.encode())
+        _stdout, stderr = proc.communicate(content.encode(), timeout=30)
         if proc.returncode != 0:
             raise Exception(f'写入文件失败 {path}: {stderr.decode()}')
 
 
 def sudo_mkdir(path):
-    """使用 sudo 创建目录"""
-    run_cmd(f'sudo mkdir -p {shlex.quote(path)}', shell=True, capture_output=True, timeout=10)
+    """使用 sudo 创建目录（Windows 本地模式下不适用）"""
+    if not is_ssh_mode() and IS_WINDOWS:
+        raise ValueError(_t('err.not_supported_on_windows', action=f'创建系统目录 {path}'))
+    run_cmd(f'sudo mkdir -p {shlex.quote(path)}', shell=True, capture_output=True, timeout=15)

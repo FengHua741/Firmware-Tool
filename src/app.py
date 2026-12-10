@@ -2,6 +2,11 @@
 """
 Firmware-Tool 主入口
 Flask 应用初始化 + 蓝图注册 + 启动
+
+交付产物的正式入口是仓库根目录的 ``launcher.py``（双击即起、自动开浏览器、
+局域网开关、托盘）。本文件保留直接运行能力，便于开发调试：
+
+    python src/app.py
 """
 
 import os
@@ -23,6 +28,7 @@ from routes_tools import tools_bp
 from routes_backup import backup_bp
 from routes_notifications import notifications_bp
 from routes_firmware_history import firmware_history_bp
+from routes_meta import meta_bp
 
 # 注册蓝图
 app.register_blueprint(system_bp)
@@ -35,11 +41,39 @@ app.register_blueprint(tools_bp)
 app.register_blueprint(backup_bp)
 app.register_blueprint(notifications_bp)
 app.register_blueprint(firmware_history_bp)
+app.register_blueprint(meta_bp)
 
 
-# 启动
-if __name__ == '__main__':
+def run_standalone():
+    """开发用启动方式：优先 waitress，没装则退回 Flask 内置服务器。"""
     os.chdir(BASE_DIR)
-    bind_host = os.environ.get('FIRMWARE_TOOL_HOST') or config.get('bind_host', '0.0.0.0')
-    logger.info(f"Firmware-Tool 启动在 {bind_host}:{PORT}")
-    app.run(host=bind_host, port=PORT, debug=False, threaded=True)
+    lan_access = bool(config.get('lan_access', False))
+    bind_host = (os.environ.get('FIRMWARE_TOOL_HOST')
+                 or ('0.0.0.0' if lan_access else config.get('bind_host', '127.0.0.1')))
+    try:
+        from server_control import ServerController, set_controller
+        controller = set_controller(ServerController(app))
+        host, port = controller.start(
+            lan_access=(bind_host == '0.0.0.0'),
+            preferred_port=config.get('port', PORT))
+        snapshot = controller.addresses()
+        logger.info(f'Firmware-Tool 启动在 {host}:{port}')
+        print(f'本机地址: {snapshot["local"]}')
+        for url in snapshot['lan']:
+            print(f'局域网地址: {url}')
+        try:
+            while controller.is_running():
+                import time
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            controller.stop()
+    except ImportError:
+        logger.warning('waitress 未安装，退回 Flask 内置服务器（仅供调试）')
+        logger.info(f'Firmware-Tool 启动在 {bind_host}:{PORT}')
+        app.run(host=bind_host, port=PORT, debug=False, threaded=True)
+
+
+if __name__ == '__main__':
+    run_standalone()

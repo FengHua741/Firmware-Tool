@@ -14,7 +14,11 @@ import urllib.parse
 import requests
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from shared import config, logger, expand_klipper_path, get_moonraker_base_url, safe_error
+from shared import (
+    config, logger, expand_klipper_path, get_moonraker_base_url, safe_error,
+    path_join, path_basename, feature_guard,
+)
+from i18n import translate as _t
 from ssh_manager import run_cmd, is_ssh_mode
 
 tools_bp = Blueprint('tools_api', __name__)
@@ -60,10 +64,12 @@ def get_klipper_config_dir():
         base = expand_klipper_path(klipper_path, force_local=True)
         home = os.path.dirname(base) if os.path.basename(base) == 'klipper' else os.path.expanduser('~')
 
+    # SSH 模式下这些是远端 POSIX 路径，必须用 path_join（os.path.join 在
+    # Windows 上会拼出反斜杠，远端命令随即失败）。
     candidates = [
-        os.path.join(home, 'printer_data', 'config'),
-        os.path.join(home, 'klipper_config'),
-        os.path.join(base, 'config'),
+        path_join(home, 'printer_data', 'config'),
+        path_join(home, 'klipper_config'),
+        path_join(base, 'config'),
         base,
     ]
     return candidates

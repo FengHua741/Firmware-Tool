@@ -138,6 +138,86 @@ class SocketCan:
         can_id, can_dlc, data = struct.unpack(CAN_FRAME_FMT, frame)
         return can_id & 0x7ff, bytearray(data[:can_dlc])
 
+class PythonCanBus:
+    """python-can 传输层：Windows 没有 SocketCAN，用具体适配器驱动替代。
+
+    与 SocketCan 的 send/recv/close 接口完全一致，上层协议逻辑（identify、
+    firmware info、query_unassigned）无需任何改动。
+
+    channel/bustype/bitrate 由命令行传入，例如：
+        --driver python-can --bustype slcan --channel COM5 --bitrate 1000000
+        --driver python-can --bustype gs_usb --channel 0
+    """
+
+    def __init__(self, channel, bustype, bitrate, can_filter=None, **extra):
+        try:
+            import can
+        except ImportError:
+            raise error("python-can 未安装，无法在本平台访问 CAN 总线"
+                        "（请执行 pip install python-can）")
+        self._can = can
+        kwargs = dict(extra or {})
+        kwargs.update({"channel": channel, "bustype": bustype})
+        if bitrate:
+            kwargs["bitrate"] = int(bitrate)
+        if can_filter is not None:
+            kwargs["can_filters"] = [{"can_id": can_filter,
+                                      "can_mask": 0x7ff,
+                                      "extended": False}]
+        try:
+            self.bus = can.interface.Bus(**kwargs)
+        except Exception as e:
+            raise error("无法打开 CAN 适配器 (%s/%s): %s"
+                        % (bustype, channel, e))
+
+    def close(self):
+        try:
+            self.bus.shutdown()
+        except Exception:
+            pass
+
+    def send(self, can_id, data):
+        data = bytes(bytearray(data))
+        msg = self._can.Message(arbitration_id=can_id, data=data,
+                                is_extended_id=False)
+        self.bus.send(msg, timeout=1.0)
+
+    def recv(self, timeout):
+        if timeout is not None and timeout <= 0:
+            timeout = 0.001
+        msg = self.bus.recv(timeout)
+        if msg is None:
+            return None
+        return msg.arbitration_id & 0x7ff, bytearray(msg.data)
+
+# 传输层选择：默认在有 SocketCAN 的系统上用 SocketCan，其余用 python-can。
+HAS_SOCKETCAN = hasattr(socket, "PF_CAN") and hasattr(socket, "CAN_RAW")
+_BUS_OPTIONS = {
+    "driver": "auto",
+    "bustype": "slcan",
+    "channel": "",
+    "bitrate": 1000000,
+}
+
+def configure_bus(driver="auto", bustype="slcan", channel="", bitrate=1000000):
+    _BUS_OPTIONS.update({
+        "driver": driver or "auto",
+        "bustype": bustype or "slcan",
+        "channel": channel or "",
+        "bitrate": bitrate or 1000000,
+    })
+
+def open_bus(canbus_iface, can_filter=None):
+    """按当前配置打开 CAN 总线。``canbus_iface`` 在 python-can 下作为默认 channel。"""
+    driver = _BUS_OPTIONS["driver"]
+    if driver == "auto":
+        driver = "socketcan" if HAS_SOCKETCAN else "python-can"
+    if driver == "socketcan":
+        return SocketCan(canbus_iface, can_filter)
+    channel = _BUS_OPTIONS["channel"] or canbus_iface
+    return PythonCanBus(channel, _BUS_OPTIONS["bustype"],
+                        _BUS_OPTIONS["bitrate"], can_filter)
+
 class MessageParser:
     def __init__(self):
         self.commands = {"identify offset=%u count=%c": 1}
@@ -207,7 +287,7 @@ class CanbusQueryConnection:
         self.canbus_nodeid = canbus_nodeid
         self.connect_timeout = connect_timeout
         self.txid = canbus_nodeid * 2 + 0x100
-        self.bus = SocketCan(canbus_iface, self.txid + 1)
+        self.bus = open_bus(canbus_iface, self.txid + 1)
         self.msgparser = MessageParser()
         self.send_seq = 1
         self.input_buf = bytearray()
@@ -330,6 +410,16 @@ def get_firmware_info(canbus_iface, uuid, canbus_nodeid, connect_timeout):
 
 def wait_can_iface(canbus_iface, timeout):
     deadline = time.time() + timeout
+    if not HAS_SOCKETCAN:
+        # python-can 适配器没有 /sys/class/net 节点，直接试着打开总线。
+        while time.time() < deadline:
+            try:
+                test_bus = open_bus(canbus_iface, CANBUS_ID_ADMIN + 1)
+                test_bus.close()
+                return True
+            except Exception:
+                time.sleep(.100)
+        return False
     sys_path = "/sys/class/net/%s" % (canbus_iface,)
     while time.time() < deadline:
         if os.path.exists(sys_path):
@@ -367,7 +457,7 @@ def get_firmware_info_with_retry(canbus_iface, uuid, canbus_nodeid,
 
 def query_unassigned(canbus_iface, canbus_nodeid, connect_timeout,
                      iface_timeout):
-    bus = SocketCan(canbus_iface, CANBUS_ID_ADMIN + 1)
+    bus = open_bus(canbus_iface, CANBUS_ID_ADMIN + 1)
     try:
         bus.send(CANBUS_ID_ADMIN, [CMD_QUERY_UNASSIGNED])
         found_ids = {}
@@ -437,9 +527,22 @@ def main():
     opts.add_option("--iface-timeout", type="float", dest="iface_timeout",
                     default=5., help="CAN interface recovery timeout after"
                     " reset (default 5)")
+    opts.add_option("--driver", dest="driver", default="auto",
+                    help="CAN transport: auto (default), socketcan,"
+                    " python-can")
+    opts.add_option("--bustype", dest="bustype", default="slcan",
+                    help="python-can bustype (slcan, gs_usb, pcan, ...);"
+                    " only used with --driver python-can")
+    opts.add_option("--channel", dest="channel", default="",
+                    help="python-can channel (e.g. COM5, 0); defaults to the"
+                    " interface argument")
+    opts.add_option("--bitrate", type="int", dest="bitrate", default=1000000,
+                    help="CAN bitrate for python-can drivers (default 1000000)")
     options, args = opts.parse_args()
     if len(args) != 1:
         opts.error("Incorrect number of arguments")
+    configure_bus(options.driver, options.bustype, options.channel,
+                  options.bitrate)
     query_unassigned(args[0], options.canbus_nodeid, options.connect_timeout,
                      options.iface_timeout)
 

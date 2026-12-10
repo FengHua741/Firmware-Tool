@@ -24,8 +24,9 @@ from shared import (
     get_moonraker_base_url, get_klipper_owner,
     is_ssh_mode, sudo_write_file,
     SSHManager,
-    safe_error,
+    safe_error, feature_guard, path_join, path_basename,
 )
+from i18n import translate as _t
 
 
 from ssh_manager import sftp_serialized
@@ -46,9 +47,9 @@ def _config_root_candidates():
     """返回常见 Klipper/Moonraker config 目录，保持顺序并去重。"""
     _, home_dir = get_klipper_owner()
     candidates = [
-        os.path.join(home_dir, 'printer_data', 'config'),
-        os.path.join(home_dir, 'klipper_config', 'config'),
-        os.path.join(home_dir, 'klipper_config'),
+        path_join(home_dir, 'printer_data', 'config'),
+        path_join(home_dir, 'klipper_config', 'config'),
+        path_join(home_dir, 'klipper_config'),
         '/usr/share/printer_data/config',
         '/data/printer_data/config',
     ]
@@ -63,7 +64,7 @@ def _find_local_config_root(require_existing=True):
     candidates = _config_root_candidates()
     for root in candidates:
         expanded = os.path.expanduser(root)
-        if os.path.isfile(os.path.join(expanded, 'printer.cfg')):
+        if os.path.isfile(path_join(expanded, 'printer.cfg')):
             return expanded
     if require_existing:
         return None

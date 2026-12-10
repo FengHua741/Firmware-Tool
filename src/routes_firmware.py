@@ -26,8 +26,10 @@ from shared import (
     sudo_write_file,
     load_all_boards, load_board_config, get_manufacturers, get_bl_firmwares,
     SSHManager,
-    safe_error,
+    safe_error, error_type_of, feature_guard, path_join, path_basename,
 )
+from platform_support import IS_WINDOWS, find_executable, remote_join
+from i18n import error_payload, message_payload, translate as _t
 from routes_system import _scan_can_uuids, _is_valid_can_iface
 from klipper_kconfig_parser import KlipperKconfigParser
 from kconfig_can_parser import parse_can_options
@@ -86,7 +88,7 @@ def _expand_tool_path(path, home_dir):
     if raw == '~':
         return home_dir
     if raw.startswith('~/'):
-        return os.path.join(home_dir, raw[2:])
+        return path_join(home_dir, raw[2:])
     return raw
 
 
@@ -99,10 +101,10 @@ def _katapult_flashtool_candidates(home_dir, klipper_path=''):
         klipper_path or config.get('klipper_path', '~/klipper'), home_dir
     )
     candidates = [
-        os.path.join(katapult_path, 'scripts', 'flashtool.py'),
-        os.path.join(home_dir, 'katapult', 'scripts', 'flashtool.py'),
-        os.path.join(resolved_klipper_path, 'lib', 'katapult', 'flashtool.py'),
-        os.path.join(home_dir, 'klipper', 'lib', 'katapult', 'flashtool.py'),
+        path_join(katapult_path, 'scripts', 'flashtool.py'),
+        path_join(home_dir, 'katapult', 'scripts', 'flashtool.py'),
+        path_join(resolved_klipper_path, 'lib', 'katapult', 'flashtool.py'),
+        path_join(home_dir, 'klipper', 'lib', 'katapult', 'flashtool.py'),
         '/data/katapult/scripts/flashtool.py',
         '/data/klipper/lib/katapult/flashtool.py',
     ]
@@ -124,8 +126,8 @@ def _find_canboot_flash_tool(home_dir, klipper_path=''):
         klipper_path or config.get('klipper_path', '~/klipper'), home_dir
     )
     candidates = list(dict.fromkeys([
-        os.path.join(resolved_klipper_path, 'lib', 'canboot', 'flash_can.py'),
-        os.path.join(home_dir, 'klipper', 'lib', 'canboot', 'flash_can.py'),
+        path_join(resolved_klipper_path, 'lib', 'canboot', 'flash_can.py'),
+        path_join(home_dir, 'klipper', 'lib', 'canboot', 'flash_can.py'),
         '/data/klipper/lib/canboot/flash_can.py',
     ]))
     for candidate in candidates:
@@ -382,7 +384,7 @@ def _detect_bl_programmers():
         tools[tool] = {'available': bool(path), 'path': path}
 
     klipper_path = expand_klipper_path(config.get('klipper_path', '~/klipper'))
-    rp2040_flash_path = os.path.join(klipper_path, 'lib', 'rp2040_flash', 'rp2040_flash')
+    rp2040_flash_path = path_join(klipper_path, 'lib', 'rp2040_flash', 'rp2040_flash')
     rp2040_flash_available = path_exists(rp2040_flash_path)
     tools['rp2040_flash'] = {
         'available': rp2040_flash_available,
@@ -431,7 +433,7 @@ def _detect_bl_programmers():
 
 
 def _manifest_path(klipper_path):
-    return os.path.join(klipper_path, 'out', MANIFEST_FILENAME)
+    return path_join(klipper_path, 'out', MANIFEST_FILENAME)
 
 
 def _read_text_file(path):
@@ -498,7 +500,7 @@ def _unique_paths(paths):
 def _host_firmware_dirs(klipper_path=None):
     klipper_path = klipper_path or expand_klipper_path(config.get('klipper_path', '~/klipper'))
     return _unique_paths([
-        os.path.join(klipper_path, 'out'),
+        path_join(klipper_path, 'out'),
         '/data/klipper/out',
         HOST_PREBUILT_FIRMWARE_DIR,
     ])
@@ -507,7 +509,7 @@ def _host_firmware_dirs(klipper_path=None):
 def _allowed_firmware_roots(klipper_path=None):
     klipper_path = klipper_path or expand_klipper_path(config.get('klipper_path', '~/klipper'))
     roots = [
-        os.path.join(klipper_path, 'out'),
+        path_join(klipper_path, 'out'),
         '/data/klipper/out',
         HOST_PREBUILT_FIRMWARE_DIR,
         os.path.join(BASE_DIR, 'board_configs'),
@@ -520,7 +522,7 @@ def _allowed_browse_roots(klipper_path=None):
     klipper_path = klipper_path or expand_klipper_path(config.get('klipper_path', '~/klipper'))
     roots = [
         klipper_path,
-        os.path.join(klipper_path, 'out'),
+        path_join(klipper_path, 'out'),
         HOST_PREBUILT_FIRMWARE_DIR,
         os.path.join(BASE_DIR, 'board_configs'),
     ]
@@ -538,7 +540,7 @@ def _allowed_browse_roots(klipper_path=None):
 def _is_safe_klipper_tree(klipper_path):
     if not klipper_path or klipper_path in ('/', '/root', '/home', '/data', '/tmp'):
         return False
-    return path_exists(os.path.join(klipper_path, 'Makefile')) and path_exists(os.path.join(klipper_path, 'src', 'Kconfig'))
+    return path_exists(path_join(klipper_path, 'Makefile')) and path_exists(path_join(klipper_path, 'src', 'Kconfig'))
 
 
 def _decode_config_value(value):
@@ -1600,7 +1602,7 @@ def get_current_firmware_config():
         raw_klipper_path = request.args.get('klipper_path') or config.get('klipper_path', '~/klipper')
         klipper_path = expand_klipper_path(raw_klipper_path)
         kconfig_klipper_path = resolve_kconfig_klipper_path(raw_klipper_path)
-        config_path = os.path.join(klipper_path, '.config')
+        config_path = path_join(klipper_path, '.config')
         content = _read_text_file(config_path)
         if not content.strip():
             return jsonify({
@@ -1691,7 +1693,8 @@ def _restore_klipper_ownership(klipper_path):
     root 属主，普通用户手动清理 out/ 或编辑 .config 时需要 sudo。
     SSH 模式远端 Klipper 由 root 管理，无需处理。
     """
-    if not klipper_path or is_ssh_mode():
+    # Windows 没有 POSIX 属主/属组概念，也不会以 root 运行服务，直接跳过。
+    if not klipper_path or is_ssh_mode() or IS_WINDOWS:
         return
     try:
         import pwd as _pwd, grp as _grp
@@ -1700,7 +1703,7 @@ def _restore_klipper_ownership(klipper_path):
         group_name = _grp.getgrgid(klipper_stat.st_gid).gr_name
     except (KeyError, OSError):
         return
-    for target in (os.path.join(klipper_path, '.config'), os.path.join(klipper_path, 'out')):
+    for target in (path_join(klipper_path, '.config'), path_join(klipper_path, 'out')):
         if not os.path.exists(target):
             continue
         try:
@@ -1814,7 +1817,7 @@ def compile_firmware():
         run_cmd(f'cd {shlex.quote(klipper_path)} && rm -rf .config out', shell=True, capture_output=True)
 
         config_content = '\n'.join(config_lines) + '\n'
-        config_path = os.path.join(klipper_path, '.config')
+        config_path = path_join(klipper_path, '.config')
         if is_ssh_mode():
             sudo_write_file(config_path, config_content)
         else:
@@ -1826,7 +1829,7 @@ def compile_firmware():
                 if 'INITIAL_PINS' in line or 'CONFIG_USB' in line or 'CONFIG_SERIAL' in line or 'CONFIG_CAN' in line:
                     yield f'data: [LOG] .config: {line}\n\n'
 
-        out_dir = os.path.join(klipper_path, 'out')
+        out_dir = path_join(klipper_path, 'out')
         if is_ssh_mode():
             run_cmd(f'mkdir -p {shlex.quote(out_dir)}', shell=True, capture_output=True)
         else:
@@ -1862,12 +1865,12 @@ def compile_firmware():
             yield f'data: {json.dumps({"error": "编译失败"})}\n\n'
             return
 
-        out_dir = os.path.join(klipper_path, 'out')
+        out_dir = path_join(klipper_path, 'out')
         firmware_files = ['klipper.bin', 'klipper.uf2', 'klipper.elf']
         firmware_path = None
 
         for fw_file in firmware_files:
-            fw_path = os.path.join(out_dir, fw_file)
+            fw_path = path_join(out_dir, fw_file)
             if path_exists(fw_path):
                 firmware_path = fw_path
                 break
@@ -1881,7 +1884,7 @@ def compile_firmware():
                     if owner_name:
                         run_cmd(f'chown {shlex.quote(owner_name)} {shlex.quote(firmware_path)} {shlex.quote(out_dir)}', shell=True, capture_output=True, timeout=5)
                         run_cmd(f'chown -R {shlex.quote(owner_name)} {shlex.quote(out_dir)}', shell=True, capture_output=True, timeout=5)
-                        config_file = os.path.join(klipper_path, '.config')
+                        config_file = path_join(klipper_path, '.config')
                         run_cmd(f'chown {shlex.quote(owner_name)} {shlex.quote(config_file)}', shell=True, capture_output=True, timeout=5)
                 else:
                     os.chmod(firmware_path, 0o664)
@@ -1979,7 +1982,7 @@ def download_firmware():
         klipper_path = expand_klipper_path(config.get('klipper_path', '~/klipper'))
 
         if not firmware_path:
-            firmware_path = os.path.join(klipper_path, 'out', 'klipper.bin')
+            firmware_path = path_join(klipper_path, 'out', 'klipper.bin')
 
         firmware_path = expand_klipper_path(firmware_path)
 
@@ -2233,8 +2236,8 @@ def flash_firmware():
             can_iface = 'can0'
 
         if not firmware_path:
-            firmware_uf2 = os.path.join(klipper_path, 'out', 'klipper.uf2')
-            firmware_bin = os.path.join(klipper_path, 'out', 'klipper.bin')
+            firmware_uf2 = path_join(klipper_path, 'out', 'klipper.uf2')
+            firmware_bin = path_join(klipper_path, 'out', 'klipper.bin')
             if flash_mode == 'UF2' and path_exists(firmware_uf2):
                 firmware_path = firmware_uf2
             elif path_exists(firmware_uf2):
@@ -2437,7 +2440,7 @@ def flash_firmware():
             logger.info(f'烧录结果：returncode={returncode}, output={output[:200]}')
 
         elif flash_mode == 'UF2':
-            rp2040_flash_tool = os.path.join(klipper_path, 'lib/rp2040_flash/rp2040_flash')
+            rp2040_flash_tool = path_join(klipper_path, 'lib/rp2040_flash/rp2040_flash')
             if not path_exists(rp2040_flash_tool):
                 yield f'data: {json.dumps({"error": "rp2040_flash工具不存在，请检查Klipper安装"})}\n\n'
                 return
@@ -2508,7 +2511,7 @@ def install_host_firmware():
             yield f'data: {json.dumps({"success": True, "message": f"固件烧录成功: {firmware_path}", "flash_output": output, "restart_output": restart_output, "method": "fly-flash"})}\n\n'
             return
 
-        target_path = os.path.join(klipper_path, 'out', 'klipper.bin')
+        target_path = path_join(klipper_path, 'out', 'klipper.bin')
         if is_ssh_mode():
             run_cmd(f'mkdir -p {shlex.quote(os.path.dirname(target_path))}', shell=True, capture_output=True)
             result = run_cmd(f'cp {shlex.quote(firmware_path)} {shlex.quote(target_path)}', shell=True, capture_output=True, text=True, timeout=10)
@@ -2587,7 +2590,7 @@ def get_host_firmware_info():
                 for name in os.listdir(firmware_dir):
                     if name.startswith('.') or not name.lower().endswith(firmware_exts):
                         continue
-                    full_path = os.path.join(firmware_dir, name)
+                    full_path = path_join(firmware_dir, name)
                     if os.path.isfile(full_path):
                         try:
                             size = os.path.getsize(full_path)
@@ -2907,7 +2910,7 @@ def flash_bl_firmware():
 
         elif flash_mode == 'UF2':
             klipper_path = expand_klipper_path(config.get('klipper_path', '~/klipper'))
-            rp2040_flash_tool = os.path.join(klipper_path, 'lib/rp2040_flash/rp2040_flash')
+            rp2040_flash_tool = path_join(klipper_path, 'lib/rp2040_flash/rp2040_flash')
             if not path_exists(rp2040_flash_tool):
                 return jsonify({'error': 'rp2040_flash工具不存在，请检查Klipper安装'}), 500
             _umount_rp2040_boot()
@@ -2982,7 +2985,7 @@ def export_compile_config():
         klipper_path = expand_klipper_path(raw_klipper_path)
         kconfig_klipper_path = resolve_kconfig_klipper_path(raw_klipper_path)
 
-        config_path = os.path.join(klipper_path, '.config')
+        config_path = path_join(klipper_path, '.config')
         content = _read_text_file(config_path)
         if not content.strip():
             return jsonify({'success': False, 'error': '未找到 Klipper .config'}), 404

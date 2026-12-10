@@ -25,9 +25,12 @@ from shared import (
     SSHManager, get_klipper_owner, get_klipper_python_bin, expand_klipper_path,
     get_moonraker_base_url,
     CSRF_COOKIE_NAME, new_csrf_token,
-    safe_error,
+    safe_error, feature_guard, path_join, path_basename,
     load_all_boards,
 )
+import local_backend
+from platform_support import IS_WINDOWS, remote_join
+from i18n import translate as _t
 
 system_bp = Blueprint('system', __name__)
 
@@ -503,10 +506,25 @@ def get_system_resources():
 
 # ==================== lsusb API ====================
 @system_bp.route('/api/system/lsusb')
+@feature_guard('device_search')
 def get_lsusb():
-    """获取 lsusb 完整输出"""
+    """USB ID 搜索（R2 第 2 项）。
+
+    SSH 模式沿用远端 ``lsusb``；本地 Windows 模式改用 pyusb（退回 PowerShell
+    PnP 查询），返回字段与原接口一致，前端无需区分。
+    """
     search = request.args.get('search', '')
     default_exclude = ['Linux Foundation']
+
+    if not is_ssh_mode() and IS_WINDOWS:
+        try:
+            devices = local_backend.list_usb_devices(exclude=search)
+            return jsonify({'devices': devices})
+        except local_backend.LocalBackendError as exc:
+            return jsonify({'devices': [], 'error': exc.message, 'hint': exc.hint})
+        except Exception as exc:
+            return jsonify({'devices': [], 'error': safe_error(exc)})
+
     try:
         output = run_cmd_check(['lsusb'], text=True)
         devices = []
@@ -607,7 +625,15 @@ def _get_serial_devices():
             pass
         except Exception:
             pass
+    elif IS_WINDOWS:
+        # 本地模式 + Windows：没有 /dev/serial/by-id，用 pyserial 按 VID/PID + 序列号识别
+        try:
+            devices.extend(local_backend.list_serial_devices())
+        except local_backend.LocalBackendError as exc:
+            logger.warning(f'串口枚举失败: {exc.message}')
+            return jsonify({'devices': [], 'error': exc.message, 'hint': exc.hint})
     else:
+        # 本地模式 + Linux：保持原有 udev / by-id 识别逻辑不变
         serial_paths = glob.glob('/dev/serial/by-path/*')
         for path in serial_paths:
             try:
@@ -659,8 +685,24 @@ def _get_serial_devices():
 
 # ==================== CAN接口列表 API ====================
 @system_bp.route('/api/system/can-iface')
+@feature_guard('device_search')
 def get_can_interfaces():
-    """获取可用CAN接口列表"""
+    """获取可用 CAN 接口列表。
+
+    Windows 没有 ``ip link`` 的内核 CAN 网卡概念，本地模式返回检测到的
+    **适配器**（gs_usb / slcan / PCAN 等）与 config.json 中显式声明的通道，
+    字段结构与 Linux 版一致（``ifname`` / ``operstate``），前端下拉框照常工作。
+    """
+    if not is_ssh_mode() and IS_WINDOWS:
+        if not local_backend.can_available():
+            return jsonify({
+                'ifaces': [],
+                'error': _t('err.python_can_missing'),
+                'hint': _t('hint.install_python_can'),
+            })
+        adapters = local_backend.detect_can_adapters(config.get('can_adapters') or ())
+        return jsonify({'ifaces': adapters})
+
     try:
         output = run_cmd_check(
             ['ip', '-d', '-j', 'link', 'show', 'type', 'can'],
@@ -712,7 +754,7 @@ def _get_canbus_query_script(home_dir):
     本地模式优先使用仓库内增强脚本；SSH 模式把增强脚本上传到远端临时目录。
     失败时回退到 Klipper 自带脚本，保持旧环境可用。
     """
-    klipper_script = os.path.join(home_dir, 'klipper', 'scripts', 'canbus_query.py')
+    klipper_script = path_join(home_dir, 'klipper', 'scripts', 'canbus_query.py')
     if not os.path.exists(LOCAL_CANBUS_QUERY_SCRIPT):
         return klipper_script, 'klipper'
 
@@ -1165,16 +1207,16 @@ def _expand_remote_style_path(path, home_dir):
     if raw == '~':
         return home_dir
     if raw.startswith('~/'):
-        return os.path.join(home_dir, raw[2:])
+        return path_join(home_dir, raw[2:])
     return os.path.expanduser(raw) if not is_ssh_mode() else raw
 
 
 def _get_katapult_flashtool_script(home_dir):
     katapult_path = _expand_remote_style_path(config.get('katapult_path', '~/katapult'), home_dir)
     candidates = [
-        os.path.join(katapult_path, 'scripts', 'flashtool.py'),
-        os.path.join(home_dir, 'katapult', 'scripts', 'flashtool.py'),
-        os.path.join(home_dir, 'klipper', 'lib', 'katapult', 'flashtool.py'),
+        path_join(katapult_path, 'scripts', 'flashtool.py'),
+        path_join(home_dir, 'katapult', 'scripts', 'flashtool.py'),
+        path_join(home_dir, 'klipper', 'lib', 'katapult', 'flashtool.py'),
         '/data/katapult/scripts/flashtool.py',
         '/data/klipper/lib/katapult/flashtool.py',
     ]
@@ -1316,9 +1358,9 @@ def read_printer_cfg_direct():
     """直接读取文件系统中的 printer.cfg"""
     _, home_dir = get_klipper_owner()
     candidates = [
-        os.path.join(home_dir, 'printer_data', 'config', 'printer.cfg'),
-        os.path.join(home_dir, 'klipper_config', 'printer.cfg'),
-        os.path.join(home_dir, 'printer.cfg'),
+        path_join(home_dir, 'printer_data', 'config', 'printer.cfg'),
+        path_join(home_dir, 'klipper_config', 'printer.cfg'),
+        path_join(home_dir, 'printer.cfg'),
     ]
     if is_ssh_mode():
         manager = SSHManager.get_instance()
@@ -1348,20 +1390,47 @@ def read_printer_cfg_direct():
     return [], False
 
 
+def _local_can_query_args(iface):
+    """本地 Windows 模式下 canbus_query.py 需要的 python-can 参数。
+
+    Linux 用 SocketCAN（``can0`` 这种内核网卡名）；Windows 必须显式指出
+    适配器类型与通道，所以这里把前端选的「接口」解析回 bustype/channel。
+    """
+    adapters = local_backend.detect_can_adapters(config.get('can_adapters') or ())
+    bitrate = 1000000
+    for item in (config.get('can_adapters') or ()):
+        if isinstance(item, dict) and str(item.get('name')) == str(iface):
+            bitrate = int(item.get('bitrate') or bitrate)
+            break
+    bustype, channel, bitrate = local_backend.resolve_can_target(
+        iface, adapters, bitrate)
+    return ['--driver', 'python-can', '--bustype', str(bustype),
+            '--channel', str(channel), '--bitrate', str(bitrate)]
+
+
 def _scan_can_uuids(iface='can0'):
-    """统一的 CAN UUID 扫描函数"""
+    """统一的 CAN UUID 扫描函数（CAN ID / 设备 UUID 搜索，R2 第 2 项）"""
     try:
         if not _is_valid_can_iface(iface):
-            return [], '无效的CAN接口'
+            return [], _t('err.invalid_can_iface', iface=iface)
         klipper_owner, home_dir = get_klipper_owner()
         python_bin = get_klipper_python_bin(home_dir)
         canbus_script, script_source = _get_canbus_query_script(home_dir)
 
         timeout = 30 if script_source == 'firmware-tool' else 10
-        output = run_cmd(
-            f'{shlex.quote(python_bin)} {shlex.quote(canbus_script)} {shlex.quote(iface)} 2>&1',
-            shell=True, capture_output=True, text=True, timeout=timeout
-        )
+
+        if not is_ssh_mode() and IS_WINDOWS:
+            if not python_bin:
+                return [], _t('err.python_not_found')
+            if not local_backend.can_available():
+                return [], _t('err.python_can_missing')
+            cmd = [python_bin, canbus_script, iface] + _local_can_query_args(iface)
+            output = run_cmd(cmd, capture_output=True, text=True, timeout=timeout)
+        else:
+            output = run_cmd(
+                f'{shlex.quote(python_bin)} {shlex.quote(canbus_script)} {shlex.quote(iface)} 2>&1',
+                shell=True, capture_output=True, text=True, timeout=timeout
+            )
 
         devices = []
         error = None
@@ -1758,7 +1827,7 @@ def _detect_klipper_version(klipper_path):
     if not path_exists(klipper_path):
         return '', 'missing'
 
-    if path_exists(os.path.join(klipper_path, '.git')):
+    if path_exists(path_join(klipper_path, '.git')):
         output = run_cmd(
             ['git', '-C', klipper_path, 'describe', '--tags', '--always', '--long', '--dirty=-d'],
             capture_output=True, text=True, timeout=5
@@ -1767,7 +1836,7 @@ def _detect_klipper_version(klipper_path):
         if version:
             return version, 'git'
 
-    version_file = os.path.join(klipper_path, 'klippy', '.version')
+    version_file = path_join(klipper_path, 'klippy', '.version')
     if path_exists(version_file):
         output = run_cmd(
             ['head', '-n', '1', version_file],
@@ -1777,7 +1846,7 @@ def _detect_klipper_version(klipper_path):
         if version:
             return version, 'version_file'
 
-    util_path = os.path.join(klipper_path, 'klippy', 'util.py')
+    util_path = path_join(klipper_path, 'klippy', 'util.py')
     if path_exists(util_path):
         script = (
             'import sys; '
@@ -1786,7 +1855,7 @@ def _detect_klipper_version(klipper_path):
             'info = util.get_git_version(from_file=False) or {}; '
             'print(info.get("version", ""))'
         )
-        klippy_path = os.path.join(klipper_path, 'klippy')
+        klippy_path = path_join(klipper_path, 'klippy')
         for interpreter in ('python3', 'python'):
             output = run_cmd(
                 [interpreter, '-c', script, klippy_path],
@@ -1824,7 +1893,7 @@ def _frontend_web_roots(frontend_name):
     try:
         _, home_dir = get_klipper_owner()
         if home_dir:
-            candidates.insert(1, os.path.join(home_dir, frontend_name))
+            candidates.insert(1, path_join(home_dir, frontend_name))
     except Exception:
         pass
     result = []

@@ -20,8 +20,10 @@ from shared import config, logger, expand_klipper_path
 from ssh_manager import SSHManager, is_ssh_mode, run_cmd, sftp_serialized
 from klipper_kconfig_parser import KlipperKconfigParser
 
-# 缓存根目录（与 ssh_manager.LOCAL_CACHE_DIR 同级的独立子目录）
-CACHE_ROOT = '/tmp/fwtool_cache/kconfig'
+# 缓存根目录（跨平台：Windows 下位于 %LOCALAPPDATA%\Firmware-Tool\cache\kconfig）
+from platform_support import cache_dir as _cache_dir
+
+CACHE_ROOT = _cache_dir('kconfig')
 # 远端签名复查最小间隔（秒），避免每个 API 请求都发起 SSH stat
 REMOTE_SIGNATURE_TTL = 15
 MANIFEST_NAME = '.manifest.json'
