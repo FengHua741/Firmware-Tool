@@ -1,0 +1,19 @@
+# Windows 本地模式额外依赖（R1/R2）
+# 这些在 Linux 远程模式下用不到，因此与 requirements.txt 分开，
+# Linux 服务器升级时不会被强制装上。
+
+# 生产级 WSGI 服务器：跨平台、纯 Python，替代 Flask 内置开发服务器
+waitress>=3.0.0,<4.0.0
+
+# 串口枚举（替代 /dev/serial/by-id）
+pyserial>=3.5,<4.0.0
+
+# USB 设备枚举与内置 DFU 实现（替代 lsusb / dfu-util）
+pyusb>=1.2.1,<2.0.0
+
+# CAN 总线访问（替代 SocketCAN + can-utils）
+python-can>=4.2.0,<5.0.0
+
+# 托盘图标（可选：缺失时启动器自动降级为纯控制台模式）
+pystray>=0.19.4,<1.0.0
+pillow>=10.0.0

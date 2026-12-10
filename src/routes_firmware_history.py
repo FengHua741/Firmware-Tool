@@ -9,10 +9,11 @@ import shutil
 from flask import Blueprint, jsonify, send_file
 
 from shared import config, logger, BASE_DIR
+from platform_support import writable_data_dir
 
 firmware_history_bp = Blueprint('firmware_history', __name__)
 
-HISTORY_DIR = os.path.join(BASE_DIR, 'data', 'firmware_history')
+HISTORY_DIR = os.path.join(writable_data_dir(), 'firmware_history')
 HISTORY_INDEX = os.path.join(HISTORY_DIR, 'index.json')
 MAX_HISTORY = 50
 

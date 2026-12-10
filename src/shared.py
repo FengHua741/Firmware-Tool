@@ -22,7 +22,11 @@ from urllib.parse import urlsplit
 
 # 跨平台支持层（R1）：路径、用户、工具查找、日志位置都走这里
 from platform_support import (
+    BASE_DIR as _platform_base_dir,
     IS_WINDOWS,
+    is_frozen,
+    seed_user_data_file,
+    writable_data_dir,
     bundle_dir,
     harden_file,
     iter_local_home_candidates,
@@ -155,8 +159,23 @@ def handle_uncaught_exception(e):
     return jsonify({'error': '服务器内部错误'}), 500
 
 # 配置路径 - 使用动态路径，不硬编码
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(BASE_DIR, 'data', 'config.json')
+# 打包后指向资源解包目录（见 platform_support._resolve_base_dir）
+BASE_DIR = _platform_base_dir
+# 只读资源在 BASE_DIR（打包后是解包目录）；可写数据在 DATA_DIR。
+# 源码运行时两者都指向 <仓库>/data，Linux 上的现有行为完全不变。
+DATA_DIR = writable_data_dir()
+CONFIG_PATH = seed_user_data_file('config.json') if is_frozen() \
+    else os.path.join(DATA_DIR, 'config.json')
+# 打包首次运行时 config.json 可能还不存在，用随包的 config.example.json 打底
+if is_frozen() and not os.path.exists(CONFIG_PATH):
+    seed_user_data_file('config.example.json')
+    _example = os.path.join(DATA_DIR, 'config.example.json')
+    if os.path.isfile(_example):
+        try:
+            import shutil as _shutil
+            _shutil.copyfile(_example, CONFIG_PATH)
+        except OSError:
+            pass
 # 统一使用 board_configs 目录存放所有配置
 BOARD_CONFIGS_DIR = os.path.join(BASE_DIR, 'board_configs')
 # 保留 USER_CONFIGS_DIR 和 CONFIGS_DIR 指向同一目录，用于兼容旧代码

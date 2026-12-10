@@ -28,7 +28,7 @@ from shared import (
     SSHManager,
     safe_error, error_type_of, feature_guard, path_join, path_basename,
 )
-from platform_support import IS_WINDOWS, find_executable, remote_join
+from platform_support import IS_WINDOWS, find_executable, remote_join, writable_data_dir
 from i18n import error_payload, message_payload, translate as _t
 from routes_system import _scan_can_uuids, _is_valid_can_iface
 from klipper_kconfig_parser import KlipperKconfigParser
@@ -42,7 +42,7 @@ HOST_PREBUILT_FIRMWARE_DIR = '/usr/lib/firmware/klipper'
 _compile_lock = threading.Lock()
 _flash_lock = threading.Lock()
 _bl_flash_lock = threading.Lock()
-BL_UPLOAD_DIR = os.path.join(BASE_DIR, 'data', 'bl_uploads')
+BL_UPLOAD_DIR = os.path.join(writable_data_dir(), 'bl_uploads')
 BL_UPLOAD_MAX_BYTES = 4 * 1024 * 1024
 STLINK_USB_IDS = {
     '0483:3744', '0483:3748', '0483:374a', '0483:374b',

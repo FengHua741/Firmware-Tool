@@ -25,10 +25,23 @@ IS_WINDOWS = os.name == 'nt'
 IS_MACOS = sys.platform == 'darwin'
 IS_POSIX = not IS_WINDOWS
 
-# 项目根目录（src 的上一级）
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
 APP_NAME = 'Firmware-Tool'
+
+
+def _resolve_base_dir():
+    """只读资源（static/、data/、board_configs/）的根目录。
+
+    源码运行时是 src 的上一级；**打包成单目录产物后**模块都在解包目录里，
+    ``dirname(dirname(__file__))`` 会跑到解包目录的上一级去，导致板卡数据、
+    机型预设、语言包全部读不到。所以 frozen 时必须用解包目录。
+    """
+    if getattr(sys, 'frozen', False):
+        return getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(sys.executable)))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+# 项目根目录（打包后为资源解包目录）
+BASE_DIR = _resolve_base_dir()
 
 
 # ==================== 打包状态 ====================
@@ -125,6 +138,45 @@ def cache_dir(*parts):
 def credentials_dir():
     """SSH 凭据目录。"""
     return runtime_dir('credentials')
+
+
+def writable_data_dir():
+    """**可写**运行时数据目录（config.json、通知、备份、上传的 BL 文件等）。
+
+    * 源码运行：``<仓库>/data`` —— 与现状一致，Linux 服务器上的行为不变；
+    * 打包运行：``%LOCALAPPDATA%\\Firmware-Tool\\data`` —— 打包产物的解包目录是
+      临时目录，进程退出就没了，配置写在那里等于没保存；放用户目录还能让
+      升级时直接覆盖程序目录而不丢配置。
+    """
+    if is_frozen():
+        return runtime_dir('data')
+    return os.path.join(BASE_DIR, 'data')
+
+
+def config_file_path():
+    """config.json 的实际位置。ssh_manager 与 shared 必须用同一个来源。"""
+    return os.path.join(writable_data_dir(), 'config.json')
+
+
+def seed_user_data_file(name):
+    """首次运行时把随包的模板文件复制到可写目录，返回目标路径。
+
+    只在打包运行且目标不存在时复制，不会覆盖用户已有的文件。
+    """
+    target_dir = writable_data_dir()
+    target = os.path.join(target_dir, name)
+    if os.path.exists(target) or not is_frozen():
+        return target
+    source = os.path.join(BASE_DIR, 'data', name)
+    if not os.path.isfile(source):
+        return target
+    try:
+        import shutil
+        os.makedirs(target_dir, exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError:
+        pass
+    return target
 
 
 def temp_dir(*parts):

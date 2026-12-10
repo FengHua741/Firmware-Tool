@@ -55,3 +55,13 @@ src/can_options_cache.json
 *~
 *.test
 AGENTS.md
+
+# Windows 打包产物与构建虚拟环境
+.venv-build/
+dist/
+build/
+*.spec.bak
+
+# 随包外部工具（由 scripts/fetch_tools.ps1 下载，不入库）
+tools/*
+!tools/README.md

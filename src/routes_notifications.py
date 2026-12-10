@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
 
 from shared import config, logger, BASE_DIR, save_config
+from platform_support import writable_data_dir
 from i18n import message_payload, error_payload
 
 notifications_bp = Blueprint('notifications', __name__)
@@ -35,7 +36,8 @@ DEFAULT_RETENTION_DAYS = 30
 DEFAULT_MAX_ITEMS = 500
 CLEANUP_INTERVAL_SECONDS = 3600
 
-NOTIF_PATH = os.path.join(BASE_DIR, 'data', 'notifications.json')
+# 可写文件放用户数据目录：打包产物的解包目录退出即消失
+NOTIF_PATH = os.path.join(writable_data_dir(), 'notifications.json')
 
 _notifications = deque()
 _notif_lock = threading.Lock()

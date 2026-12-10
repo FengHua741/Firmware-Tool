@@ -26,7 +26,7 @@ from shared import (
     get_moonraker_base_url,
     CSRF_COOKIE_NAME, new_csrf_token,
     safe_error, feature_guard, path_join, path_basename,
-    load_all_boards,
+    load_all_boards, STATIC_DIR,
 )
 import local_backend
 from platform_support import IS_WINDOWS, remote_join
@@ -396,7 +396,9 @@ monitor_thread.start()
 @system_bp.route('/')
 def index():
     """主页面"""
-    response = send_from_directory('../static', 'index.html')
+    # 必须用绝对路径：打包成 exe 后工作目录与源码布局都变了，
+    # 相对路径 '../static' 会让首页 404（浏览器自动打开后看到的就是错误页）。
+    response = send_from_directory(STATIC_DIR, 'index.html')
     # 与 /static/ 一致：禁用缓存，确保页面更新后浏览器能立即拿到最新版本
     response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     response.headers['Pragma'] = 'no-cache'

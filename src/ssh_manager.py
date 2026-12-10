@@ -57,6 +57,7 @@ import paramiko
 from platform_support import (
     IS_WINDOWS,
     cache_dir,
+    config_file_path,
     credentials_dir,
     ensure_private_dir,
     harden_file,
@@ -143,8 +144,9 @@ def classify_error(message):
 
 # ==================== 配置读取（避免循环导入） ====================
 
-_CONFIG_FILE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'config.json')
+# 与 shared.CONFIG_PATH 必须是同一个文件：打包运行时它在用户数据目录，
+# 不在（会被清掉的）解包目录里。
+_CONFIG_FILE = config_file_path()
 
 
 def _load_config_file():

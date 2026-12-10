@@ -8,6 +8,7 @@ import os
 import re
 import json
 import logging
+from platform_support import BASE_DIR as _platform_base_dir
 
 logger = logging.getLogger(__name__)
 
@@ -802,14 +803,14 @@ class KlipperKconfigParser:
     def save_database(self, output_path=None):
         """保存数据库到 JSON 文件"""
         if output_path is None:
-            output_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'mcu_database.json')
+            output_path = os.path.join(_platform_base_dir, 'data', 'mcu_database.json')
         with open(output_path, 'w', encoding='utf-8') as f:
             json.dump(self.mcu_database, f, indent=2, ensure_ascii=False)
 
     def load_database(self, input_path=None):
         """从 JSON 文件加载数据库"""
         if input_path is None:
-            input_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'mcu_database.json')
+            input_path = os.path.join(_platform_base_dir, 'data', 'mcu_database.json')
         with open(input_path, 'r', encoding='utf-8') as f:
             self.mcu_database = json.load(f)
         return self.mcu_database

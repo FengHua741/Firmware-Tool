@@ -8,7 +8,7 @@ import json
 import os
 import logging
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from platform_support import BASE_DIR  # 打包后指向资源解包目录
 CONFIGS_DIR = os.path.join(BASE_DIR, 'board_configs')
 logger = logging.getLogger(__name__)
 SKIP_BOARD_TYPE_DIRS = {'BL', 'firmware_update'}

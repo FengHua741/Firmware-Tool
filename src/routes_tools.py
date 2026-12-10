@@ -19,6 +19,7 @@ from shared import (
     path_join, path_basename, feature_guard,
 )
 from i18n import translate as _t
+from platform_support import BASE_DIR as _platform_base_dir
 from ssh_manager import run_cmd, is_ssh_mode
 
 tools_bp = Blueprint('tools_api', __name__)
@@ -528,7 +529,7 @@ def get_mainsail_config():
     返回: { success, content, source }
     """
     # 方案1: 本地基准文件（优先）
-    baseline_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'mainsail_baseline.cfg')
+    baseline_path = os.path.join(_platform_base_dir, 'data', 'mainsail_baseline.cfg')
     if os.path.isfile(baseline_path):
         try:
             with open(baseline_path, 'r', encoding='utf-8', errors='replace') as f:
@@ -600,7 +601,7 @@ def update_mainsail_baseline():
         return jsonify({'success': False, 'error': '无法从被控机器获取 mainsail.cfg'})
 
     # 保存到本地基准文件
-    baseline_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'mainsail_baseline.cfg')
+    baseline_path = os.path.join(_platform_base_dir, 'data', 'mainsail_baseline.cfg')
     try:
         with open(baseline_path, 'w', encoding='utf-8') as f:
             f.write(content)
@@ -613,8 +614,8 @@ def update_mainsail_baseline():
 
 # ========== 板卡数据 API ==========
 
-BOARDS_BASE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'boards')
-BOARDS_INDEX_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'boards_index.json')
+BOARDS_BASE_DIR = os.path.join(_platform_base_dir, 'data', 'boards')
+BOARDS_INDEX_FILE = os.path.join(_platform_base_dir, 'data', 'boards_index.json')
 
 
 @tools_bp.route('/api/tools/boards/<board_id>/image', methods=['GET'])
@@ -641,7 +642,7 @@ def get_board_image(board_id):
         if not image_path:
             return 'No image', 404
         # image_path 是相对于 data/ 的路径，如 boards/board/C5/C5.png
-        data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
+        data_dir = os.path.join(_platform_base_dir, 'data')
         full_path = os.path.join(data_dir, image_path)
         if not _path_under_local(full_path, data_dir):
             return 'Invalid image path', 403
@@ -780,7 +781,7 @@ def get_board_mapping(board_id):
 
 # ========== 机型预设 API ==========
 
-MACHINES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'machines')
+MACHINES_DIR = os.path.join(_platform_base_dir, 'data', 'machines')
 
 
 @tools_bp.route('/api/tools/machines', methods=['GET'])

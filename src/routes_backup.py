@@ -30,9 +30,10 @@ from i18n import translate as _t
 
 
 from ssh_manager import sftp_serialized
+from platform_support import writable_data_dir, config_file_path
 backup_bp = Blueprint('backup_api', __name__)
 
-BACKUP_DIR = os.path.join(BASE_DIR, 'data', 'backups')
+BACKUP_DIR = os.path.join(writable_data_dir(), 'backups')
 BACKUP_FORMAT = 'klipper-config-folder-zip-v1'
 MAX_ARCHIVE_FILE_COUNT = 20000
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 8 * 1024 * 1024 * 1024
@@ -798,7 +799,7 @@ def update_backup_settings():
             backup_cfg['max_backups'] = max(1, int(data['max_backups']))
         config['backup'] = backup_cfg
 
-        config_path = os.path.join(BASE_DIR, 'data', 'config.json')
+        config_path = config_file_path()
         with open(config_path, 'w', encoding='utf-8') as stream:
             json.dump(config, stream, ensure_ascii=False, indent=2)
         return jsonify({'success': True, 'settings': backup_cfg})
