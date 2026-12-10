@@ -624,10 +624,15 @@ def _get_serial_devices():
                     'pid': info.get('ID_USB_MODEL_ID', info.get('ID_MODEL_ID', '')),
                     'driver': info.get('ID_USB_DRIVER', ''),
                 })
-        except ConnectionError:
-            pass
-        except Exception:
-            pass
+        except ConnectionError as exc:
+            # 不要静默吞掉：页面显示「没有设备」会让人以为是线接错了，
+            # 实际是 SSH 连不上。把分类过的原因带回去。
+            from ssh_manager import classify_error
+            return jsonify({'devices': [], 'error': str(exc),
+                            'error_type': classify_error(exc)})
+        except Exception as exc:
+            logger.warning(f'远端串口枚举失败: {exc}')
+            return jsonify({'devices': [], 'error': safe_error(exc)})
     elif IS_WINDOWS:
         # 本地模式 + Windows：没有 /dev/serial/by-id，用 pyserial 按 VID/PID + 序列号识别
         try:

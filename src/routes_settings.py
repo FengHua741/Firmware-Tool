@@ -149,8 +149,9 @@ def _detect_ssh_error_type(message):
     不再统一报「连接失败」。
     """
     from ssh_manager import classify_error
-    code = classify_error(message)
-    return None if code == 'unknown' else code
+    # 总是返回一个码（含 'unknown'）：前端据此取 ssh.hint.<code> 文案，
+    # 返回 None 会让页面只显示一句干巴巴的「连接失败」而没有处置建议。
+    return classify_error(message)
 
 
 @settings_bp.route('/api/settings/ssh-credentials', methods=['GET', 'POST'])

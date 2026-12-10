@@ -71,6 +71,12 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT = 8          # 单次 TCP/认证超时
 CONNECT_RETRIES = 2          # 连接重试次数
 CONNECT_RETRY_INTERVAL = 1   # 重试间隔
+TCP_CONNECT_TIMEOUT = 5      # 自行完成 TCP 建连的超时（见 _open_tcp_socket）
+HANDSHAKE_TIMEOUT = 8        # SSH 握手（读 banner + 认证）的 socket 读超时
+HANDSHAKE_WATCHDOG = 10      # 握手看门狗：到点直接关掉 socket（见 _handshake_watchdog）
+CONNECT_TOTAL_BUDGET = 6     # 单次 get_connection 的总预算（超出就不再重试）
+                             # 取值小于 HANDSHAKE_WATCHDOG：一次慢握手之后就不再重试，
+                             # 否则用户要等「慢 × 重试次数」
 DEFAULT_CMD_TIMEOUT = 30     # 命令默认超时（调用方未指定时兜底）
 MAX_CMD_TIMEOUT = 1800       # 命令超时上限（编译这类长任务用）
 LOCK_TIMEOUT = 25            # 获取内部锁的最长等待
@@ -129,9 +135,17 @@ def classify_error(message):
             or 'unreachable' in lowered or 'getaddrinfo' in lowered):
         return 'no_route'
     if ('端口未开放' in msg or '端口不通' in msg or 'connection refused' in lowered
-            or 'errno 111' in lowered):
+            or 'errno 111' in lowered
+            # paramiko 的 NoValidConnectionsError 文案：TCP 根本没建起来
+            or 'unable to connect to port' in lowered):
         return 'connection_refused'
-    if '被远端重置' in msg or 'protocol banner' in lowered or 'connection reset' in lowered:
+    if ('被远端重置' in msg or 'protocol banner' in lowered
+            or 'connection reset' in lowered
+            # 端口上跑的不是 SSH 服务时 paramiko 抛的就是这句
+            or 'no existing session' in lowered
+            # 注意要在 lowered 上比对：原文里 SSH 是大写
+            or '不是 ssh 服务' in lowered
+            or '未收到 ssh 协议响应' in lowered):
         return 'connection_reset'
     if '超时' in msg or 'timed out' in lowered or 'timeout' in lowered:
         return 'timeout'
@@ -565,6 +579,95 @@ def _prepare_ssh_client():
     return client
 
 
+def _open_tcp_socket(host, port, timeout=TCP_CONNECT_TIMEOUT):
+    """自己完成 TCP 建连，再把 socket 交给 paramiko。
+
+    为什么不直接用 ``SSHClient.connect(hostname=...)``：
+
+    * paramiko 的 ``timeout`` / ``banner_timeout`` 并不能可靠约束所有阶段。
+      实测把 SSH 端口填成一个 **HTTP 服务**的端口时，``start_client()`` 会卡
+      **51 秒**才报 ``No existing session`` —— 这正是需求里「莫名卡住、
+      且不报错」的典型场景。
+    * TCP 阶段的失败原因（端口不通 / 路由不可达 / DNS 解析失败 / 超时）
+      在这里能分得干净，不必去猜 paramiko 的异常文案。
+
+    返回已连接的 socket；失败时抛出带分类码的 :class:`SshFailure`。
+    """
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise SshFailure(
+            'no_route', f'无法解析主机名 {host}',
+            hint='请填写 IP 地址，或确认该主机名可被解析。') from exc
+
+    last_error = None
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(sockaddr)
+        except socket.timeout as exc:
+            sock.close()
+            last_error = SshFailure(
+                'timeout',
+                f'连接超时：{host}:{port} 在 {timeout} 秒内无响应',
+                hint='请检查目标设备是否在线、防火墙是否放行该端口。')
+            continue
+        except OSError as exc:
+            sock.close()
+            text = str(exc).lower()
+            errno = getattr(exc, 'errno', None)
+            if 'refused' in text or errno in (111, 10061):
+                last_error = SshFailure(
+                    'connection_refused',
+                    f'{host}:{port} 端口不通（连接被拒绝）',
+                    hint='请确认目标设备已开机、SSH 服务已启动、端口号正确。')
+            elif 'unreachable' in text or errno in (113, 101, 10051, 10065):
+                last_error = SshFailure(
+                    'no_route', f'目标不可达：无法路由到 {host}',
+                    hint='请检查 IP 地址与网络连通性（是否在同一网段）。')
+            else:
+                last_error = SshFailure(
+                    'connection_refused',
+                    f'无法连接到 {host}:{port}：{exc}',
+                    hint='请确认地址、端口与网络连通性。')
+            continue
+        # 握手阶段同样不许无限等待：没有按 SSH 协议回应 banner 的对端
+        # （例如端口上跑的是 HTTP 服务）会在这里按 socket 超时失败。
+        sock.settimeout(HANDSHAKE_TIMEOUT)
+        return sock
+
+    raise last_error or SshFailure('unknown', f'无法连接到 {host}:{port}')
+
+
+@contextmanager
+def _handshake_watchdog(sock, timeout=HANDSHAKE_WATCHDOG):
+    """握手看门狗：到点强行关闭 socket，让卡住的握手立刻失败。
+
+    socket 超时只能约束**单次读写**；paramiko 内部还会在事件上等待，实测连到一个
+    HTTP 端口时整体仍会卡 20 秒以上。这里不去猜第三方库的内部状态，直接在超时后
+    关掉底层 socket —— 任何还在等待的读写都会立刻抛错，建连耗时因此有硬上限。
+    """
+    fired = threading.Event()
+
+    def _fire():
+        fired.set()
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+    timer = threading.Timer(timeout, _fire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield fired
+    finally:
+        timer.cancel()
+
+
 def _auto_trust_host_key():
     """主机密钥变化时是否自动更新信任（R7 默认开启，可在 config.json 关闭）。"""
     try:
@@ -661,7 +764,7 @@ class SSHManager:
     _instance_lock = threading.Lock()
 
     # 断路器参数
-    CIRCUIT_BREAKER_THRESHOLD = 3
+    CIRCUIT_BREAKER_THRESHOLD = 2
     CIRCUIT_BREAKER_COOLDOWN_BASE = 15
     CIRCUIT_BREAKER_COOLDOWN_MAX = 300
 
@@ -835,6 +938,10 @@ class SSHManager:
             raise self._circuit_error()
 
         with _acquire(self._conn_lock, self.LOCK_TIMEOUT, 'SSH 连接锁'):
+            # 等锁期间别的线程可能刚失败并打开了断路器；这里再判一次，
+            # 免得排队的请求一个接一个地重复同一次必然失败的建连。
+            if self._is_circuit_open():
+                raise self._circuit_error()
             if self._client is not None:
                 if self._is_transport_alive():
                     return self._client
@@ -852,7 +959,12 @@ class SSHManager:
                                  hint='请在「系统设置 → 连接模式」填写远程主机地址。')
             port = cfg.get('ssh_port', 22)
 
-            self._client = _prepare_ssh_client()
+            # 注意：建连期间**不要**把半成品挂到 self._client 上。
+            # disconnect() 为了不被卡死，拿不到锁也会强行作废 self._client；
+            # 若此处提前挂上去，另一个线程的 disconnect 会把它置空，
+            # 正在建连的线程随即崩在 "'NoneType' object has no attribute 'connect'"，
+            # 而该异常会被归类成 unknown 并触发一次无谓重试（用户感知为耗时翻倍）。
+            client = _prepare_ssh_client()
             password = load_credential('ssh_password')
             connect_kwargs = {
                 'hostname': host,
@@ -867,19 +979,47 @@ class SSHManager:
             }
 
             last_error = None
+            connect_started = time.time()
             for attempt in range(self.CONNECT_RETRIES):
+                # 首次尝试已经把预算耗掉时不再重试，避免「慢 × 重试次数」
+                if attempt and time.time() - connect_started > CONNECT_TOTAL_BUDGET:
+                    logger.info('SSH 建连已超出总预算，不再重试')
+                    break
+                sock = None
+                watchdog_fired = False
                 try:
-                    self._client.connect(**connect_kwargs)
-                    transport = self._client.get_transport()
+                    # TCP 阶段自己做：失败原因分得清，且超时可控
+                    sock = _open_tcp_socket(host, port)
+                    with _handshake_watchdog(sock) as fired:
+                        try:
+                            client.connect(sock=sock, **connect_kwargs)
+                        finally:
+                            watchdog_fired = fired.is_set()
+                    if watchdog_fired:
+                        raise SshFailure(
+                            'timeout',
+                            f'SSH 握手超时：{host}:{port} 在 {HANDSHAKE_WATCHDOG} 秒内'
+                            f'未完成 SSH 协议协商',
+                            hint='请确认端口号填写正确（SSH 默认 22），'
+                                 '以及该端口上运行的确实是 SSH 服务。')
+                    transport = client.get_transport()
                     if transport:
                         transport.set_keepalive(self.KEEPALIVE_INTERVAL)
+                    # 握手与认证都过了，这才是可用连接，挂上去对外可见
+                    self._client = client
                     self._config_hash_value = cfg_hash
-                    self._remote_system = self._detect_remote_system(self._client)
+                    self._remote_system = self._detect_remote_system(client)
                     self._mark_connection_success()
                     logger.info(
                         f'SSH 连接成功: {cfg["ssh_user"]}@{host}:{port} '
                         f'(远端系统: {self._remote_system})')
                     return self._client
+
+                except SshFailure as exc:
+                    # 来自 _open_tcp_socket 的已分类失败：直接用，别让下面的
+                    # OSError 分支再猜一遍（SshFailure 本身就是 OSError 子类）
+                    last_error = exc
+                    break
 
                 except paramiko.BadHostKeyException as exc:
                     # R7 第 1 条：设备重刷系统后密钥必然变化，自动接管并继续连接
@@ -901,7 +1041,7 @@ class SSHManager:
                         f'SSH 主机密钥已变化并自动更新信任: {host}'
                         f'（疑似重刷系统；旧密钥备份于 known_hosts.bak）')
                     self._notify_host_key_rotated(host)
-                    self._client = _prepare_ssh_client()
+                    client = _prepare_ssh_client()
                     continue
 
                 except paramiko.AuthenticationException:
@@ -913,6 +1053,24 @@ class SSHManager:
 
                 except paramiko.SSHException as exc:
                     text = str(exc)
+                    if watchdog_fired:
+                        last_error = SshFailure(
+                            'timeout',
+                            f'SSH 握手超时：{host}:{port} 在 {HANDSHAKE_WATCHDOG} 秒内'
+                            f'未完成 SSH 协议协商',
+                            hint='请确认端口号填写正确（SSH 默认 22），'
+                                 '以及该端口上运行的确实是 SSH 服务。')
+                        logger.warning(f'SSH 握手看门狗触发 {host}:{port}: {text}')
+                        break
+                    if 'No existing session' in text:
+                        # 对端接受了 TCP 但没按 SSH 协议回应（典型：端口上跑的是
+                        # HTTP 服务）。旧实现在这里会卡 ~51 秒才报错。
+                        last_error = SshFailure(
+                            'connection_reset',
+                            f'{host}:{port} 上运行的不是 SSH 服务（未收到 SSH 协议响应）',
+                            hint='请确认端口号填写正确（SSH 默认 22）。')
+                        logger.warning(f'SSH 握手失败 {host}:{port}: {text}')
+                        break
                     if 'Error reading SSH protocol banner' in text:
                         last_error = SshFailure(
                             'connection_reset',
@@ -929,6 +1087,29 @@ class SSHManager:
                     else:
                         last_error = SshFailure('unknown', f'SSH 协议错误: {text}')
                         logger.warning(f'SSH 连接尝试 {attempt + 1}/{self.CONNECT_RETRIES} 失败: {exc}')
+
+                except paramiko.ssh_exception.NoValidConnectionsError as exc:
+                    # TCP 层就没连上。exc.errors 是 {地址: 底层异常}，
+                    # 从底层异常判断到底是端口不通还是路由不可达 ——
+                    # 这两种给用户的处置建议完全不同（R7 第 3 条）。
+                    underlying = ' '.join(str(err) for err in (exc.errors or {}).values()).lower()
+                    if 'unreachable' in underlying or 'errno 113' in underlying:
+                        last_error = SshFailure(
+                            'no_route',
+                            f'目标不可达：无法路由到 {host}',
+                            hint='请检查 IP 地址与网络连通性（是否在同一网段）。')
+                    elif 'timed out' in underlying:
+                        last_error = SshFailure(
+                            'timeout',
+                            f'连接超时：{host}:{port} 在 {self.CONNECT_TIMEOUT} 秒内无响应',
+                            hint='请检查目标设备是否在线、防火墙是否放行该端口。')
+                    else:
+                        last_error = SshFailure(
+                            'connection_refused',
+                            f'{host}:{port} 端口不通（无法建立 TCP 连接）',
+                            hint='请确认目标设备已开机、SSH 服务已启动、端口号正确。')
+                    logger.warning(f'SSH TCP 连接失败 {host}:{port}: {exc}')
+                    break  # 重试无意义：对端没在听这个端口
 
                 except (TimeoutError, OSError) as exc:
                     text = str(exc)
@@ -961,10 +1142,25 @@ class SSHManager:
                     last_error = SshFailure('unknown', f'SSH 连接失败: {exc}')
                     logger.warning(f'SSH 连接尝试 {attempt + 1}/{self.CONNECT_RETRIES} 失败: {exc}')
 
+                # 本次尝试失败：关掉我们自己创建的 socket。
+                # paramiko 失败时不保证关闭外部传入的 socket，不关就会留下
+                # CLOSE-WAIT（历史上连续切换模式后 CLOSE-WAIT 堆积的原因之一）。
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+                    sock = None
+
                 if attempt < self.CONNECT_RETRIES - 1:
                     time.sleep(self.CONNECT_RETRY_INTERVAL)
 
-            self._client = None
+            try:
+                client.close()
+            except Exception:
+                pass
+            if self._client is client:
+                self._client = None
             self._mark_connection_failure(last_error)
             if isinstance(last_error, SshFailure):
                 raise last_error
@@ -1259,9 +1455,10 @@ class SSHManager:
                 return CmdResult(returncode=exit_code, stdout=stdout, stderr=stderr)
 
             except SshFailure as exc:
-                # 断路器 / 锁超时 / 命令超时都不该靠重试解决
-                if exc.code in ('circuit_open', 'ssh_lock_timeout', 'command_timeout',
-                                'auth_failed', 'not_configured', 'host_key_mismatch'):
+                # 只有「连接本来是好的、这一次调用出了意外」才值得重试（code=unknown）。
+                # 建连阶段的失败（端口不通 / 不可达 / 握手超时 / 认证失败）立刻重试
+                # 不会有不同结果，只会把一次 12 秒变成 24 秒 —— 用户看到的就是「卡住」。
+                if exc.code != 'unknown':
                     raise
                 last_error = exc
                 if attempt < self.CMD_RETRIES:
