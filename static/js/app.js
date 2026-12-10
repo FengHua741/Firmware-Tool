@@ -1389,6 +1389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof Features !== 'undefined') {
         await Features.load();
         Features.applyToDOM();
+        applyFeatureLabels();
     }
     // 后端会告知该用哪条事件传输（waitress 不支持 WebSocket）
     connectEventBus(Features.state.event_transport);
@@ -1406,6 +1407,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     switchPage(initialPage);
 });
+
+// 功能被裁剪时同步调整标题，避免出现「固件编译与烧录」却找不到编译的割裂感
+function applyFeatureLabels() {
+    if (typeof Features === 'undefined' || Features.enabled('firmware_compile')) return;
+    const navLabel = document.querySelector('.nav-item[data-page="firmware"] [data-i18n]');
+    if (navLabel) {
+        navLabel.setAttribute('data-i18n', 'nav.firmware_flash_only');
+        navLabel.textContent = t('nav.firmware_flash_only');
+    }
+    const pageTitle = document.querySelector('#page-firmware .page-header h2');
+    if (pageTitle) {
+        pageTitle.setAttribute('data-i18n', 'page.firmware_flash_only');
+        pageTitle.textContent = t('page.firmware_flash_only');
+    }
+}
 
 // ==================== 访问方式（R6：局域网开关与地址显示）====================
 function renderServerAddresses(snapshot) {

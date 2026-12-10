@@ -38,6 +38,33 @@ from ssh_manager import credentials_storage_info, is_ssh_mode
 meta_bp = Blueprint('meta', __name__)
 
 
+# ==================== 图标字体（离线优先） ====================
+
+# Font Awesome 的 CSS 用相对路径引用 ../webfonts/*，所以这个端点必须保持
+# 在 static/vendor/fontawesome/css/ 这个 URL 下，字体才能被正确解析。
+FONTAWESOME_CDN = ('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/'
+                   '6.4.0/css/all.min.css')
+
+
+@meta_bp.route('/static/vendor/fontawesome/css/all.min.css')
+def fontawesome_css():
+    """有随包副本就用副本（离线可用），否则重定向到 CDN。
+
+    不靠 ``<link onerror>`` 兜底的原因：副本缺失时浏览器会先在控制台留下一条
+    MIME 报错，排查问题时很容易被当成真故障。这里直接给 302，控制台是干净的。
+    """
+    import os as _os
+
+    from flask import redirect, send_from_directory
+
+    vendor_dir = _os.path.join(shared.STATIC_DIR, 'vendor', 'fontawesome', 'css')
+    if _os.path.isfile(_os.path.join(vendor_dir, 'all.min.css')):
+        response = send_from_directory(vendor_dir, 'all.min.css')
+        response.headers['Cache-Control'] = 'public, max-age=86400'
+        return response
+    return redirect(FONTAWESOME_CDN, code=302)
+
+
 # ==================== 功能开关（R2） ====================
 
 @meta_bp.route('/api/features', methods=['GET'])

@@ -1111,6 +1111,15 @@ class OfflineAssetTests(unittest.TestCase):
         features_js = (ROOT / 'static' / 'js' / 'features.js').read_text(encoding='utf-8')
         self.assertIn("classList.toggle('feature-hidden', !ok)", features_js)
 
+    def test_icon_stylesheet_route_keeps_webfont_relative_paths(self):
+        """Font Awesome 的 CSS 用 ../webfonts/* 相对路径，端点 URL 不能换位置。"""
+        import routes_meta
+        rule = [r for r in routes_meta.meta_bp.deferred_functions]
+        source = __import__('inspect').getsource(routes_meta.fontawesome_css)
+        self.assertIn('static/vendor/fontawesome/css', source)
+        self.assertIn('redirect', source)
+        self.assertTrue(rule)
+
     def test_firmware_page_waits_for_feature_flags(self):
         js = (ROOT / 'static' / 'js' / 'firmware-compile.js').read_text(encoding='utf-8')
         self.assertIn('await Features.load()', js)
