@@ -1187,32 +1187,10 @@ async function testSshConnection() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         if (data.success) {
-            resultEl.innerHTML = data.message || '连接成功';
+            resultEl.innerHTML = escapeHtml(I18n.fromPayload(data, 'message'));
             resultEl.style.color = '#28a745';
         } else {
-            let errorHtml = data.error || '连接失败';
-            // 根据错误类型提供对应的操作建议
-            switch (data.error_type) {
-                case 'host_key_mismatch':
-                    errorHtml += ' <button class="btn btn-sm btn-warning" onclick="clearHostKeys()" style="margin-left:8px;padding:2px 8px;font-size:12px;">清除主机密钥</button>';
-                    break;
-                case 'connection_reset':
-                    errorHtml += '<br><small style="color:#888;">💡 建议：检查目标设备 SSH 服务状态，稍后重试</small>';
-                    break;
-                case 'connection_refused':
-                    errorHtml += '<br><small style="color:#888;">💡 建议：确认目标设备已开机且 SSH 服务已启动</small>';
-                    break;
-                case 'no_route':
-                    errorHtml += '<br><small style="color:#888;">💡 建议：检查 IP 地址是否正确，是否在同一网络</small>';
-                    break;
-                case 'timeout':
-                    errorHtml += '<br><small style="color:#888;">💡 建议：检查防火墙设置，确认目标设备可达</small>';
-                    break;
-                case 'auth_failed':
-                    errorHtml += '<br><small style="color:#888;">💡 建议：检查用户名和密码是否正确</small>';
-                    break;
-            }
-            resultEl.innerHTML = errorHtml;
+            resultEl.innerHTML = renderSshError(data);
             resultEl.style.color = '#dc3545';
         }
     } catch (error) {
@@ -1220,6 +1198,26 @@ async function testSshConnection() {
         resultEl.style.color = '#dc3545';
     }
     if (btnEl) btnEl.disabled = false;
+}
+
+// 把后端的失败分类（ssh_manager.ERROR_CODES）渲染成「原因 + 处置建议」。
+// 建议文案全部来自语言包的 ssh.hint.<分类码>，不在 JS 里硬编码（R5/R7）。
+function renderSshError(data) {
+    const message = I18n.fromPayload(data, 'error') || t('ssh.hint.unknown');
+    const code = data.error_type || 'unknown';
+    const hintKey = `ssh.hint.${code}`;
+    const hint = t(hintKey);
+    let html = escapeHtml(message);
+    if (hint && hint !== hintKey) {
+        html += `<br><small style="color:#888;">💡 ${escapeHtml(hint)}</small>`;
+    }
+    // 密钥变化时直接把「一键重置该设备凭据」放在错误旁边，省去用户翻设置
+    if (code === 'host_key_mismatch') {
+        html += ` <button class="btn btn-sm btn-warning" onclick="resetDeviceCredentials()"`
+            + ` style="margin-left:8px;padding:2px 8px;font-size:12px;">`
+            + `${escapeHtml(t('btn.reset_device_credentials'))}</button>`;
+    }
+    return html;
 }
 
 // 清除已保存的主机密钥（主机密钥变更后使用）
@@ -1798,15 +1796,16 @@ async function manualReconnect() {
             content.style.background = 'rgba(244,67,54,0.08)';
             content.style.color = '#d32f2f';
             content.style.border = '1px solid rgba(244,67,54,0.25)';
-            const clearHostKeyButton = data.error_type === 'host_key_mismatch'
-                ? '<button onclick="clearHostKeys(true)" style="padding:6px 16px;border:1px solid rgba(255,152,0,0.6);border-radius:4px;background:rgba(255,152,0,0.12);color:#e65100;cursor:pointer;font-size:13px;white-space:nowrap;">清除旧密钥并重连</button>'
-                : '<button onclick="manualReconnect()" style="padding:6px 16px;border:1px solid rgba(244,67,54,0.5);border-radius:4px;background:rgba(244,67,54,0.1);color:var(--danger-color);cursor:pointer;font-size:13px;white-space:nowrap;">重新连接</button>';
+            // 密钥变化 → 直接给「一键重置该设备凭据」；其余 → 「重新连接」
+            const actionButton = data.error_type === 'host_key_mismatch'
+                ? `<button onclick="resetDeviceCredentials()" style="padding:6px 16px;border:1px solid rgba(255,152,0,0.6);border-radius:4px;background:rgba(255,152,0,0.12);color:#e65100;cursor:pointer;font-size:13px;white-space:nowrap;">${escapeHtml(t('btn.reset_device_credentials'))}</button>`
+                : `<button onclick="manualReconnect()" style="padding:6px 16px;border:1px solid rgba(244,67,54,0.5);border-radius:4px;background:rgba(244,67,54,0.1);color:var(--danger-color);cursor:pointer;font-size:13px;white-space:nowrap;">${escapeHtml(t('btn.reconnect'))}</button>`;
             content.innerHTML = `
                 <div style="display:flex;flex-direction:column;gap:4px;">
-                    <span style="font-weight:600;">重连失败</span>
-                    <span style="font-size:12px;">${escapeHtml(data.error || '未知错误')}</span>
+                    <span style="font-weight:600;">${escapeHtml(t('toast.error'))}</span>
+                    <span style="font-size:12px;">${renderSshError(data)}</span>
                 </div>
-                ${clearHostKeyButton}
+                ${actionButton}
             `;
         }
     } catch (error) {

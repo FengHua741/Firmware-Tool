@@ -731,8 +731,23 @@ class FrontendContractTests(unittest.TestCase):
         self.assertNotIn('<option value="openocd">', self.html)
 
     def test_manual_reconnect_escapes_server_error(self):
-        self.assertIn("escapeHtml(data.error || '未知错误')", self.app_javascript)
-        self.assertIn('clearHostKeys(true)', self.app_javascript)
+        # 服务端错误文本一律经 escapeHtml 后再插入 DOM（renderSshError 内部完成）
+        self.assertIn('function renderSshError(data)', self.app_javascript)
+        self.assertIn('let html = escapeHtml(message);', self.app_javascript)
+        self.assertIn('renderSshError(data)', self.app_javascript)
+
+    def test_ssh_failure_hints_come_from_language_pack(self):
+        """R5/R7：失败建议文案不在 JS 里硬编码，按分类码取语言包。"""
+        self.assertIn('`ssh.hint.${code}`', self.app_javascript)
+        # 旧版本在 switch 里写死了中文建议，不应再出现
+        self.assertNotIn('💡 建议：检查目标设备 SSH 服务状态', self.app_javascript)
+        self.assertNotIn('💡 建议：检查用户名和密码是否正确', self.app_javascript)
+
+    def test_host_key_mismatch_offers_one_click_reset(self):
+        """R7 第 2 条：密钥变化时页面要能一键重置该设备凭据。"""
+        self.assertIn('resetDeviceCredentials', self.app_javascript)
+        self.assertIn('/api/settings/ssh-reset', self.app_javascript)
+        self.assertIn('id="btnResetDeviceCreds"', self.html)
 
     def test_project_update_feature_is_removed(self):
         self.assertNotIn('项目更新', self.html)

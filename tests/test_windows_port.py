@@ -928,3 +928,76 @@ class CanbusQueryTransportTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ==================== 前端契约（R2/R4/R5/R6/R7） ====================
+
+class FrontendWiringTests(unittest.TestCase):
+    """页面要真的把新能力接上，而不是只有后端接口。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / 'static' / 'index.html').read_text(encoding='utf-8')
+        cls.app_js = (ROOT / 'static' / 'js' / 'app.js').read_text(encoding='utf-8')
+        cls.features_js = (ROOT / 'static' / 'js' / 'features.js').read_text(encoding='utf-8')
+        cls.i18n_js = (ROOT / 'static' / 'js' / 'i18n.js').read_text(encoding='utf-8')
+
+    def test_feature_script_is_loaded_before_page_switch(self):
+        self.assertIn('/static/js/features.js', self.html)
+        # 必须在首次 switchPage 之前把开关取回来，否则会先渲染出随后被隐藏的入口
+        self.assertIn('await Features.load();', self.app_js)
+        self.assertIn('Features.applyToDOM();', self.app_js)
+
+    def test_trimmed_modules_are_tagged_in_markup(self):
+        for feature in ('camera', 'backup_restore', 'service_control',
+                        'resource_monitor', 'can_interface_config',
+                        'firmware_compile', 'firmware_flash'):
+            with self.subTest(feature=feature):
+                self.assertIn(f'data-feature="{feature}"', self.html)
+
+    def test_navigation_entries_are_gated_by_feature(self):
+        for features in ('firmware_update', 'board_config', 'config_generator'):
+            with self.subTest(features=features):
+                self.assertIn(features, self.html)
+        self.assertIn('data-feature-any=', self.html)
+
+    def test_blocked_pages_redirect_instead_of_showing_blank_panel(self):
+        self.assertIn('Features.pageEnabled(pageId)', self.app_js)
+        self.assertIn('Features.firstAvailablePage()', self.app_js)
+
+    def test_lan_access_switch_is_wired(self):
+        self.assertIn('id="lanAccessToggle"', self.html)
+        self.assertIn('toggleLanAccess', self.app_js)
+        self.assertIn('/api/server/lan-access', self.app_js)
+        self.assertIn('/api/server/addresses', self.app_js)
+        self.assertIn('id="serverAddresses"', self.html)
+
+    def test_notification_retention_settings_are_wired(self):
+        self.assertIn('id="notifRetentionDays"', self.html)
+        self.assertIn('id="notifMaxItems"', self.html)
+        self.assertIn('/api/notifications/settings', self.app_js)
+
+    def test_language_selector_supports_three_languages(self):
+        for code in ('zh-CN', 'en', 'ru'):
+            with self.subTest(code=code):
+                self.assertIn(f'value="{code}"', self.html)
+        # 语种清单从接口动态渲染，新增语种不必改 HTML
+        self.assertIn('/api/i18n/languages', self.i18n_js)
+
+    def test_language_choice_persists_and_reaches_backend(self):
+        self.assertIn("localStorage.setItem('firmwareToolLang'", self.i18n_js)
+        self.assertIn('/api/i18n/language', self.i18n_js)
+        # 每个请求都带上语言，后端提示语才能跟着切
+        self.assertIn("headers.set('X-Lang', lang)", self.app_js)
+
+    def test_backend_payload_is_rerendered_with_local_catalog(self):
+        self.assertIn('fromPayload(payload, field)', self.i18n_js)
+        self.assertIn("I18n.fromPayload(data, 'error')", self.app_js)
+
+    def test_credential_storage_location_is_shown_to_user(self):
+        self.assertIn('id="credStorageInfo"', self.html)
+        self.assertIn('loadCredentialStorageInfo', self.app_js)
+
+    def test_environment_self_check_is_wired(self):
+        self.assertIn('id="environmentInfo"', self.html)
+        self.assertIn('/api/environment', self.app_js)
