@@ -466,7 +466,8 @@ class KlipperVersionTests(unittest.TestCase):
             'stdout': 'v1.4.0-g7a684b0850\n',
             'stderr': '',
         })()
-        with mock.patch.object(system, 'path_exists', side_effect=fake_exists), \
+        with mock.patch('shared.is_ssh_mode', return_value=True), \
+                mock.patch.object(system, 'path_exists', side_effect=fake_exists), \
                 mock.patch.object(system, 'run_cmd', return_value=completed) as run:
             version, source = system._detect_klipper_version('/data/klipper')
 

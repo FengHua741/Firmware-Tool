@@ -334,7 +334,7 @@ async function searchSerial() {
                             <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('${copyVal}')">复制</button>
                         </div>
                         <div style="font-size:11px;color:var(--text-secondary);margin-top:3px;">
-                            ${escapeHtml(info ? info : '')}${ids ? ' [' + escapeHtml(ids) + ']' : ''}${d.driver ? ' (' + escapeHtml(d.driver) + ')' : ''}
+                            ${escapeHtml(d.path || '')}${info ? ' · ' + escapeHtml(info) : ''}${ids ? ' [' + escapeHtml(ids) + ']' : ''}${d.driver ? ' (' + escapeHtml(d.driver) + ')' : ''}
                         </div>
                     </div>`;
             }).join('');

@@ -118,7 +118,12 @@ class ConfigFolderArchiveTests(unittest.TestCase):
         archive_path = self.backup_dir / 'symlink-target.zip'
         outside_dir = self.base / 'outside'
         outside_dir.mkdir()
-        (self.config_dir / 'linked').symlink_to(outside_dir, target_is_directory=True)
+        try:
+            (self.config_dir / 'linked').symlink_to(outside_dir, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows does not grant permission to create symlinks')
+            raise
         with zipfile.ZipFile(archive_path, 'w') as archive:
             archive.writestr('config/printer.cfg', '[mcu]\n')
             archive.writestr('config/linked/escaped.cfg', 'unsafe\n')

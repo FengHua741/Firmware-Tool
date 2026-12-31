@@ -473,7 +473,12 @@ def list_devices_via_pyusb():
     except Exception:
         return []
     for device in candidates:
-        _cfg, intf = _find_dfu_interface(device, usb_util)
+        try:
+            _cfg, intf = _find_dfu_interface(device, usb_util)
+        except Exception:
+            # 枚举瞬间有设备在断开/重扫时，单个描述符读取失败应跳过，
+            # 不能让整个检测接口 500
+            continue
         if intf is None:
             continue
         vid_pid = f'{device.idVendor:04x}:{device.idProduct:04x}'

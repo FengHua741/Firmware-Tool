@@ -274,7 +274,13 @@ def _openocd_target_for_mcu(mcu_id):
 
 
 def _command_path(command):
-    """在当前执行目标（本机或 SSH 远端）查找命令。"""
+    """在当前执行目标（本机或 SSH 远端）查找命令。
+
+    本机模式走 ``find_executable``：随包 tools/ 目录优先，其次 PATH
+    （Windows 的 cmd.exe 没有 POSIX ``command -v``，不能用于本机探测）。
+    """
+    if not is_ssh_mode():
+        return find_executable(command) or ''
     result = run_cmd(
         f'command -v {shlex.quote(command)} 2>/dev/null',
         shell=True, capture_output=True, text=True, timeout=5
@@ -282,6 +288,39 @@ def _command_path(command):
     if result.returncode != 0:
         return ''
     return (result.stdout or '').strip().split('\n', 1)[0]
+
+
+def _sudo_prefix():
+    """命令的 sudo 前缀。
+
+    Windows 本机模式必须为空：Win11 自带的 sudo.exe 依赖开发者模式，
+    未开启时直接以 ERROR_ACCESS_DENIED 失败；且 libusb/dfu-util 在
+    Windows 上本来就不需要提权。SSH 远端与 Linux 本机保留 sudo。
+    """
+    if not is_ssh_mode() and IS_WINDOWS:
+        return ''
+    return 'sudo '
+
+
+def _fq(path):
+    """按目标 shell 规则引用路径。
+
+    ``shlex.quote`` 产出 POSIX 单引号，cmd.exe 会原样传给程序导致
+    「文件不存在」；Windows 本机模式必须用双引号形式。
+    """
+    value = str(path)
+    if not is_ssh_mode() and IS_WINDOWS:
+        return '"' + value.replace('"', '""') + '"'
+    return shlex.quote(value)
+
+
+def _dfu_util_cmd():
+    """dfu-util 命令名：Windows 本机模式解析到随包 tools/ 的绝对路径
+    （cmd.exe 不会搜索 _MEIPASS，裸命令名会报「不是内部或外部命令」）。
+    """
+    if not is_ssh_mode() and IS_WINDOWS:
+        return _fq(find_executable('dfu-util') or 'dfu-util')
+    return 'dfu-util'
 
 
 def _stlink_device_id(serial='', usb_path=''):
@@ -2314,7 +2353,7 @@ def detect_devices():
                 pass
 
             try:
-                dfu_result = run_cmd('sudo dfu-util -l 2>/dev/null || echo ""', shell=True, capture_output=True, text=True)
+                dfu_result = run_cmd(f'{_sudo_prefix()}dfu-util -l 2>/dev/null || echo ""', shell=True, capture_output=True, text=True)
                 found_dfu = False
                 if dfu_result.stdout:
                     seen_dfu = set()
@@ -2501,7 +2540,7 @@ def flash_firmware():
                                     'LIBUSB_ERROR_NO_DEVICE', 'Cannot claim interface',
                                     'Cannot set alternate interface')
                     for alt in (0, 1):
-                        flash_cmd = f'sudo dfu-util -a {alt} {device_filter} --dfuse-address {safe_address} -D {shlex.quote(firmware_path)}'
+                        flash_cmd = f'{_sudo_prefix()}{_dfu_util_cmd()} -a {alt} {device_filter} --dfuse-address {safe_address} -D {_fq(firmware_path)}'
                         r = run_cmd(flash_cmd, shell=True, capture_output=True, text=True, timeout=60)
                         combined = (r.stdout or '') + (r.stderr or '')
                         if r.returncode == 0:
@@ -2665,7 +2704,7 @@ def flash_firmware():
                 yield f'data: {json.dumps({"error": "rp2040_flash工具不存在，请检查Klipper安装"})}\n\n'
                 return
             _umount_rp2040_boot()
-            cmd = f'sudo {shlex.quote(rp2040_flash_tool)} {shlex.quote(firmware_path)}'
+            cmd = f'{_sudo_prefix()}{_fq(rp2040_flash_tool)} {_fq(firmware_path)}'
             result = run_cmd(cmd, shell=True, capture_output=True, text=True, timeout=60)
             output = result.stdout + result.stderr
             returncode = result.returncode
@@ -3079,7 +3118,7 @@ def flash_bl_firmware():
                 erase_address = _application_address(platform_key or 'stm32', '0') or '0x08000000'
                 erase_result = None
                 for alt in (0, 1):
-                    erase_cmd = f'sudo dfu-util -a {alt} {device_filter} -s {shlex.quote(erase_address)}:mass-erase:force'
+                    erase_cmd = f'{_sudo_prefix()}{_dfu_util_cmd()} -a {alt} {device_filter} -s {shlex.quote(erase_address)}:mass-erase:force'
                     erase_result = run_cmd(erase_cmd, shell=True, capture_output=True, text=True, timeout=60)
                     if erase_result.returncode == 0:
                         break
@@ -3098,7 +3137,7 @@ def flash_bl_firmware():
                                 'LIBUSB_ERROR_NO_DEVICE', 'Cannot claim interface',
                                 'Cannot set alternate interface')
                 for alt in (0, 1):
-                    flash_cmd = f'sudo dfu-util -a {alt} {device_filter} --dfuse-address {safe_address} -D {shlex.quote(bl_firmware_path)}'
+                    flash_cmd = f'{_sudo_prefix()}{_dfu_util_cmd()} -a {alt} {device_filter} --dfuse-address {safe_address} -D {_fq(bl_firmware_path)}'
                     r = run_cmd(flash_cmd, shell=True, capture_output=True, text=True, timeout=60)
                     combined = (r.stdout or '') + (r.stderr or '')
                     if r.returncode == 0:
@@ -3138,7 +3177,7 @@ def flash_bl_firmware():
                 return jsonify({'error': 'rp2040_flash工具不存在，请检查Klipper安装'}), 500
             _umount_rp2040_boot()
             time.sleep(0.5)
-            cmd = f'sudo {shlex.quote(rp2040_flash_tool)} {shlex.quote(bl_firmware_path)}'
+            cmd = f'{_sudo_prefix()}{_fq(rp2040_flash_tool)} {_fq(bl_firmware_path)}'
             result = run_cmd(cmd, shell=True, capture_output=True, text=True, timeout=60)
             if result.returncode == 0 and 'No rp2040 in BOOTSEL mode was found' in (result.stdout + result.stderr):
                 return jsonify({'success': False, 'error': '未找到处于 BOOTSEL 模式的 RP2040 设备', 'output': result.stdout + result.stderr}), 500
@@ -3165,8 +3204,8 @@ def flash_bl_firmware():
         elif flash_mode == 'st-flash':
             serial_arg = f' --serial {shlex.quote(stlink_serial)}' if stlink_serial else ''
             stflash_cmd = (
-                f'sudo st-flash{serial_arg} --reset write '
-                f'{shlex.quote(bl_firmware_path)} {shlex.quote(dfu_address)}'
+                f'{_sudo_prefix()}st-flash{serial_arg} --reset write '
+                f'{_fq(bl_firmware_path)} {shlex.quote(dfu_address)}'
             )
             result = run_cmd(stflash_cmd, shell=True, capture_output=True, text=True, timeout=60)
 
@@ -3180,7 +3219,7 @@ def flash_bl_firmware():
             )
             openocd_program = f'program {bl_firmware_path} {dfu_address} verify reset exit'
             openocd_cmd = (
-                f'sudo openocd -f interface/stlink.cfg {serial_arg}'
+                f'{_sudo_prefix()}openocd -f interface/stlink.cfg {serial_arg}'
                 f'-f target/{openocd_target}.cfg -c {shlex.quote(openocd_program)}'
             )
             result = run_cmd(openocd_cmd, shell=True, capture_output=True, text=True, timeout=120)

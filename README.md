@@ -275,8 +275,10 @@ python scripts/i18n_check.py --scan   # 顺带列出源码里尚未走语言包�
 ## 常见问题
 
 **双击后浏览器没打开**
-控制台窗口里有地址，手动复制到浏览器即可。要关掉自动打开，在
-`data/config.json` 里设 `"auto_open_browser": false`。
+Windows 版默认不自动打开浏览器（避免个别机器上浏览器权限弹窗），
+控制台窗口里有地址，复制到浏览器打开即可。想恢复自动打开，在
+`%LOCALAPPDATA%\Firmware-Tool\data\config.json` 里设 `"auto_open_browser": true`，
+或去掉快捷方式里的 `--no-browser` 参数。
 
 **提示端口被占用 / 地址和上次不一样**
 属于预期行为：端口冲突时会自动让位，实际地址看控制台窗口。

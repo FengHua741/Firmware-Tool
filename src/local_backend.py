@@ -105,21 +105,39 @@ def list_serial_devices():
     list_ports = _import_serial_tools()
     devices = []
     for port in list_ports.comports():
+        if port.vid is None:
+            # 非 USB 串口（主板 legacy COM1/COM2、蓝牙 SPP 等）默认屏蔽，
+            # 与 Linux 版只列 /dev/serial/by-id（纯 USB）的行为对齐
+            continue
         vid = f'{port.vid:04x}' if port.vid is not None else ''
         pid = f'{port.pid:04x}' if port.pid is not None else ''
         serial_number = port.serial_number or ''
         vendor = KNOWN_USB_VENDORS.get(port.vid or -1, port.manufacturer or '')
         product = port.product or port.description or ''
 
-        # 合成稳定标识：usb-<厂商>_<产品>_<序列号>，向 Linux by-id 命名靠拢
-        parts = [p for p in (vendor.split()[0] if vendor else '', product, serial_number) if p]
-        stable_id = 'usb-' + '_'.join(re.sub(r'[^A-Za-z0-9._-]+', '_', p) for p in parts) if parts else ''
+        # 合成稳定标识，向 Linux /dev/serial/by-id 命名靠拢：
+        # 有序列号 → usb-<厂商>_<产品>_<序列号>-if00-port0
+        # 无序列号 → 退到物理位置（by-path 风格），同一 USB 口重插不变
+        def _tok(value):
+            return re.sub(r'[^A-Za-z0-9._-]+', '_', value).strip('_')
+
+        mfr = _tok(vendor.split()[0]) if vendor else ''
+        # Windows 的 product/description 常混着 "(COM33)"，剥掉保证重插稳定
+        prod = _tok(re.sub(r'\(COM\d+\)', '', product, flags=re.IGNORECASE)) if product else ''
+        if serial_number:
+            stable_id = f'usb-{mfr}_{prod}_{_tok(serial_number)}-if00'
+        elif port.location and mfr and prod:
+            stable_id = f'usb-{mfr}_{prod}_{_tok(str(port.location))}-port0'
+        elif port.location:
+            stable_id = f'usb-{_tok(str(port.location))}-port0'
+        else:
+            stable_id = ''
 
         prefer = _looks_like_klipper(product, serial_number, stable_id)
         devices.append({
             'path': port.device,
             'by_id': stable_id,
-            'display_path': port.device,
+            'display_path': stable_id or port.device,
             'prefer_by_id': prefer,
             'devname': port.device,
             'model': product,
@@ -191,6 +209,7 @@ def _list_usb_via_pyusb():
             'bus': str(getattr(device, 'bus', '') or ''),
             'device': str(getattr(device, 'address', '') or ''),
             'serial': serial_number,
+            'has_product': bool(product),
             'formatted': f'ID {vid_pid} {name}' + (f' SN:{serial_number}' if serial_number else ''),
             'source': 'pyusb',
         })
@@ -236,10 +255,26 @@ def _list_usb_via_powershell():
             'bus': '',
             'device': '',
             'serial': '',
+            'has_product': bool(name) and name.strip().lower() not in ('usb device', 'unknown usb device'),
             'formatted': f'ID {usb_id} {name}',
             'source': 'powershell',
         })
     return devices
+
+
+_INTERESTING_USB_VIDS = {f'{v:04x}' for v in KNOWN_USB_VENDORS} | \
+    {f'{vid:04x}' for vid, _pid in KNOWN_CAN_ADAPTERS}
+
+
+def _is_generic_usb(device):
+    """没有产品名字符串、又不属于已知板卡/CAN 厂商的裸设备（主板内置 hub 等）。"""
+    if device.get('has_product', True):
+        return False
+    vid = (device.get('usb_id') or '').split(':')[0]
+    if vid in _INTERESTING_USB_VIDS:
+        return False
+    name = (device.get('name') or '').lower()
+    return not any(kw in name for kw in ('boot', 'dfu', 'katapult', 'canable', 'candle'))
 
 
 def list_usb_devices(exclude=''):
@@ -247,6 +282,7 @@ def list_usb_devices(exclude=''):
     devices = _list_usb_via_pyusb()
     if devices is None:
         devices = _list_usb_via_powershell()
+    devices = [d for d in devices if not _is_generic_usb(d)]
     if exclude:
         needle = exclude.lower()
         devices = [d for d in devices if needle not in d['formatted'].lower()]

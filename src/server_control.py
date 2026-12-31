@@ -42,7 +42,11 @@ def port_available(host, port):
     """该 host:port 当前是否可绑定。"""
     family = socket.AF_INET6 if ':' in host else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows 的 SO_REUSEADDR 允许绑定已被其他进程监听的端口。
+        # 探测要用独占绑定，否则会把被占用的端口判为空闲。
+        exclusive = getattr(socket, 'SO_EXCLUSIVEADDRUSE', None)
+        option = exclusive if exclusive is not None else socket.SO_REUSEADDR
+        probe.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             probe.bind((host, port))
             return True

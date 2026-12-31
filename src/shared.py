@@ -188,7 +188,7 @@ DEFAULT_CONFIG = {
     # R6：默认只监听本机，由「局域网访问」开关决定是否监听 0.0.0.0。
     'bind_host': '127.0.0.1',
     'lan_access': False,
-    'auto_open_browser': True,
+    'auto_open_browser': False,
     'tray_icon': True,
     'klipper_path': '~/klipper',
     'katapult_path': '~/katapult',

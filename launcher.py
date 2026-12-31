@@ -241,7 +241,25 @@ def main(argv=None):
 
     icon = None
     if not args.no_tray and config.get('tray_icon', True):
-        icon = _build_tray(controller, texts, stop_event)
+        try:
+            icon = _build_tray(controller, texts, stop_event)
+        except (PermissionError, OSError) as exc:
+            print(f'无法创建托盘，继续使用控制台模式: {exc}')
+            icon = None
+
+    def _console_wait():
+        # 切换「局域网访问」时服务会原地重绑，期间 is_running() 短暂为 False。
+        # 必须排除这种情况，否则用户一拨开关程序就退出了。
+        missing_checks = 0
+        while not stop_event.is_set():
+            stop_event.wait(0.5)
+            if controller.is_running() or controller.is_rebinding:
+                missing_checks = 0
+                continue
+            missing_checks += 1
+            if missing_checks >= 6:      # 连续 3 秒确实没在跑
+                print('Web 服务已停止')
+                break
 
     try:
         if icon is not None:
@@ -250,20 +268,19 @@ def main(argv=None):
                 target=lambda: (stop_event.wait(), icon.stop()),
                 daemon=True, name='tray-waiter')
             waiter.start()
-            icon.run()
+            try:
+                icon.run()
+            except (PermissionError, OSError) as exc:
+                # 安全策略/会话限制可能禁止创建托盘窗口，降级为纯控制台模式，
+                # Web 服务继续运行，不能让双击启动直接闪退
+                print(f'无法启动托盘，继续使用控制台模式: {exc}')
+                try:
+                    icon.stop()
+                except Exception:
+                    pass
+                _console_wait()
         else:
-            # 切换「局域网访问」时服务会原地重绑，期间 is_running() 短暂为 False。
-            # 必须排除这种情况，否则用户一拨开关程序就退出了。
-            missing_checks = 0
-            while not stop_event.is_set():
-                stop_event.wait(0.5)
-                if controller.is_running() or controller.is_rebinding:
-                    missing_checks = 0
-                    continue
-                missing_checks += 1
-                if missing_checks >= 6:      # 连续 3 秒确实没在跑
-                    print('Web 服务已停止')
-                    break
+            _console_wait()
     except KeyboardInterrupt:
         pass
     finally:

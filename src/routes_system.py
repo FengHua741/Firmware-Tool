@@ -29,7 +29,7 @@ from shared import (
     load_all_boards, STATIC_DIR,
 )
 import local_backend
-from platform_support import IS_WINDOWS, remote_join
+from platform_support import IS_WINDOWS, remote_join, executable_dir
 from i18n import translate as _t
 
 system_bp = Blueprint('system', __name__)
@@ -753,7 +753,20 @@ LOCAL_CANBUS_QUERY_SCRIPT = os.path.join(BASE_DIR, 'src', 'canbus_query.py')
 
 
 def _is_valid_can_iface(iface):
-    return bool(iface and CAN_IFACE_RE.match(str(iface)))
+    text = str(iface or '')
+    if CAN_IFACE_RE.match(text):
+        return True
+    # Windows 本地模式没有 SocketCAN，接口名来自 detect_can_adapters
+    # （gs_usb0 / PCAN_USBBUS1 / COM33 这种），按实际枚举结果放行
+    if not is_ssh_mode() and IS_WINDOWS:
+        try:
+            adapters = local_backend.detect_can_adapters(
+                config.get('can_adapters') or ())
+        except Exception:
+            adapters = []
+        return any(str(a.get('ifname')) == text or str(a.get('channel')) == text
+                   for a in adapters)
+    return False
 
 
 def _get_canbus_query_script(home_dir):
@@ -1275,16 +1288,24 @@ def _query_katapult_status(iface, uuid, python_bin, home_dir):
     flashtool_script = _get_katapult_flashtool_script(home_dir)
     if not flashtool_script:
         return {}, '未找到 Katapult flashtool.py，无法读取 KAT 状态'
-    cmd = (
-        f'{shlex.quote(python_bin)} {shlex.quote(flashtool_script)} '
-        f'-i {shlex.quote(iface)} -u {shlex.quote(uuid)} -s 2>&1'
-    )
-    release_cmd = (
-        f'{shlex.quote(python_bin)} {shlex.quote(flashtool_script)} '
-        f'-i {shlex.quote(iface)} -q >/dev/null 2>&1 || true'
-    )
+    local_windows = (not is_ssh_mode()) and IS_WINDOWS
+    env = _local_script_env() if local_windows else None
+    if local_windows:
+        # cmd.exe 不认 shlex 单引号与 /dev/null，本机模式用参数列表执行
+        cmd = [python_bin, flashtool_script, '-i', str(iface), '-u', str(uuid), '-s']
+        release_cmd = [python_bin, flashtool_script, '-i', str(iface), '-q']
+    else:
+        cmd = (
+            f'{shlex.quote(python_bin)} {shlex.quote(flashtool_script)} '
+            f'-i {shlex.quote(iface)} -u {shlex.quote(uuid)} -s 2>&1'
+        )
+        release_cmd = (
+            f'{shlex.quote(python_bin)} {shlex.quote(flashtool_script)} '
+            f'-i {shlex.quote(iface)} -q >/dev/null 2>&1 || true'
+        )
     try:
-        output = run_cmd(cmd, shell=True, capture_output=True, text=True, timeout=20)
+        output = run_cmd(cmd, shell=not local_windows, capture_output=True,
+                         text=True, timeout=20, env=env)
         combined = (output.stdout or '') + (output.stderr or '')
         if output.returncode != 0 and 'Katapult Connected' not in combined:
             return {}, combined.strip()[:300] or 'Katapult 状态读取失败'
@@ -1293,7 +1314,8 @@ def _query_katapult_status(iface, uuid, python_bin, home_dir):
         try:
             # flashtool.py -s assigns a temporary node id.  Clear it so the
             # node remains discoverable by later CAN UUID searches.
-            run_cmd(release_cmd, shell=True, capture_output=True, text=True, timeout=8)
+            run_cmd(release_cmd, shell=not local_windows, capture_output=True,
+                    text=True, timeout=8, env=env)
         except Exception as e:
             logger.warning(f'Katapult 临时 CAN node id 释放失败: {e}')
 
@@ -1398,6 +1420,27 @@ def read_printer_cfg_direct():
     return [], False
 
 
+def _local_script_env():
+    """Windows 本地模式运行外部 Python 脚本时的子进程环境。
+
+    脚本用系统 Python 跑，pyusb 默认找不到随包的 ``libusb-1.0.dll``
+    （``libusb1.get_backend()`` 返回 None → gs_usb 枚举 0 个设备）。
+    把 ``_internal``（含 libusb/dfu-util）加进 PATH 即可解决。
+    非 Windows 本地模式返回 None（沿用继承环境）。
+    """
+    if is_ssh_mode() or not IS_WINDOWS:
+        return None
+    from platform_support import bundle_dir, tools_dir
+    extra = [bundle_dir(), tools_dir(), executable_dir()]
+    path = os.environ.get('PATH', '')
+    parts = [p for p in extra if p and os.path.isdir(p)]
+    if path:
+        parts.append(path)
+    env = dict(os.environ)
+    env['PATH'] = os.pathsep.join(parts)
+    return env
+
+
 def _local_can_query_args(iface):
     """本地 Windows 模式下 canbus_query.py 需要的 python-can 参数。
 
@@ -1433,7 +1476,8 @@ def _scan_can_uuids(iface='can0'):
             if not local_backend.can_available():
                 return [], _t('err.python_can_missing')
             cmd = [python_bin, canbus_script, iface] + _local_can_query_args(iface)
-            output = run_cmd(cmd, capture_output=True, text=True, timeout=timeout)
+            output = run_cmd(cmd, capture_output=True, text=True, timeout=timeout,
+                             env=_local_script_env())
         else:
             output = run_cmd(
                 f'{shlex.quote(python_bin)} {shlex.quote(canbus_script)} {shlex.quote(iface)} 2>&1',

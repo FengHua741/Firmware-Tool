@@ -124,6 +124,10 @@ class SocketCan:
     def close(self):
         self.sock.close()
 
+    def set_filter(self, can_id):
+        packed_filter = struct.pack("=II", can_id, 0x7ff)
+        self.sock.setsockopt(SOL_CAN_RAW, CAN_RAW_FILTER, packed_filter)
+
     def send(self, can_id, data):
         data = bytes(bytearray(data))
         frame = struct.pack(CAN_FRAME_FMT, can_id, len(data),
@@ -157,9 +161,19 @@ class PythonCanBus:
                         "（请执行 pip install python-can）")
         self._can = can
         kwargs = dict(extra or {})
-        kwargs.update({"channel": channel, "bustype": bustype})
+        # python-can >=4.2 里 bustype= 是废弃别名，gs_usb 后端走旧路径时
+        # 位时序不会被应用，发送直接失败；统一用 interface=
+        kwargs.update({"channel": channel, "interface": bustype})
         if bitrate:
             kwargs["bitrate"] = int(bitrate)
+            if str(bustype) == 'gs_usb':
+                # gs_usb 固件要求显式 data_bitrate，否则位时序没配好，
+                # 总线上的节点不应答，发送直接报错
+                kwargs.setdefault("data_bitrate", int(bitrate))
+                try:
+                    kwargs["channel"] = int(channel)
+                except (TypeError, ValueError):
+                    pass
         if can_filter is not None:
             kwargs["can_filters"] = [{"can_id": can_filter,
                                       "can_mask": 0x7ff,
@@ -175,6 +189,10 @@ class PythonCanBus:
             self.bus.shutdown()
         except Exception:
             pass
+
+    def set_filter(self, can_id):
+        self.bus.set_filters([{"can_id": can_id, "can_mask": 0x7ff,
+                               "extended": False}])
 
     def send(self, can_id, data):
         data = bytes(bytearray(data))
@@ -281,19 +299,29 @@ class MessageParser:
         return params
 
 class CanbusQueryConnection:
-    def __init__(self, canbus_iface, uuid, canbus_nodeid, connect_timeout):
+    def __init__(self, canbus_iface, uuid, canbus_nodeid, connect_timeout,
+                 bus=None):
         self.canbus_iface = canbus_iface
         self.uuid = uuid
         self.canbus_nodeid = canbus_nodeid
         self.connect_timeout = connect_timeout
         self.txid = canbus_nodeid * 2 + 0x100
-        self.bus = open_bus(canbus_iface, self.txid + 1)
+        # Windows 的 gs_usb/slcan 一次只允许一个客户端，句柄关掉后还可能
+        # 不释放；能复用就复用，只在切换过滤器时改订阅
+        if bus is None:
+            self.bus = open_bus(canbus_iface, self.txid + 1)
+            self._owns_bus = True
+        else:
+            self.bus = bus
+            self._owns_bus = False
+            self.bus.set_filter(self.txid + 1)
         self.msgparser = MessageParser()
         self.send_seq = 1
         self.input_buf = bytearray()
 
     def close(self):
-        self.bus.close()
+        if self._owns_bus:
+            self.bus.close()
 
     def _send_set_nodeid(self):
         uuid = [(self.uuid >> (40 - i * 8)) & 0xff for i in range(6)]
@@ -388,9 +416,10 @@ class CanbusQueryConnection:
         except error:
             pass
 
-def get_firmware_info(canbus_iface, uuid, canbus_nodeid, connect_timeout):
+def get_firmware_info(canbus_iface, uuid, canbus_nodeid, connect_timeout,
+                      bus=None):
     conn = CanbusQueryConnection(canbus_iface, uuid, canbus_nodeid,
-                                 connect_timeout)
+                                 connect_timeout, bus=bus)
     try:
         conn.identify()
         constants = pick_firmware_constants(conn.msgparser.config)
@@ -435,14 +464,17 @@ def wait_can_iface(canbus_iface, timeout):
     return False
 
 def get_firmware_info_with_retry(canbus_iface, uuid, canbus_nodeid,
-                                 connect_timeout, iface_timeout):
+                                 connect_timeout, iface_timeout, bus=None):
     endtime = time.time() + iface_timeout
     last_error = None
     try:
         return get_firmware_info(canbus_iface, uuid, canbus_nodeid,
-                                 connect_timeout)
+                                 connect_timeout, bus=bus)
     except OSError as e:
         last_error = e
+    if bus is not None:
+        # 复用句柄时总线必然可用，不再做打开/关闭探测
+        raise last_error
     while time.time() < endtime:
         remaining = endtime - time.time()
         if not wait_can_iface(canbus_iface, remaining):
@@ -489,8 +521,9 @@ def query_unassigned(canbus_iface, canbus_nodeid, connect_timeout,
             app_name = app_names.get(app_id, "Unknown")
             found_ids[uuid] = 1
             found_devices.append((uuid, app_id, app_name))
-    finally:
+    except Exception:
         bus.close()
+        raise
 
     for uuid, app_id, app_name in found_devices:
         if app_id != CMD_SET_KLIPPER_NODEID:
@@ -501,7 +534,7 @@ def query_unassigned(canbus_iface, canbus_nodeid, connect_timeout,
             info = get_firmware_info_with_retry(canbus_iface, uuid,
                                                 canbus_nodeid,
                                                 connect_timeout,
-                                                iface_timeout)
+                                                iface_timeout, bus=bus)
             output_line("Found canbus_uuid=%012x, Application: %s,"
                         " Processor: %s,"
                         " Firmware: %s,"
@@ -512,6 +545,7 @@ def query_unassigned(canbus_iface, canbus_nodeid, connect_timeout,
             output_line("Found canbus_uuid=%012x, Application: %s"
                         % (uuid, app_name))
             output_line("Unable to query firmware info: %s" % (str(e),))
+    bus.close()
     output_line("Total %d uuids found" % (len(found_ids,)))
 
 def main():

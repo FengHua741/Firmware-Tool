@@ -50,6 +50,12 @@ datas += _tree('board_configs')
 # （DFU 会退回内置 pyusb 实现）
 datas += _tree('tools', optional=True)
 
+# CAN 扫描由外部系统 Python 以文件方式启动，必须作为数据文件带上
+# （src 其余模块已编进 PYZ，唯独这个脚本不能只存在于 PYZ 里）
+_canbus_script = os.path.join(PROJECT_ROOT, 'src', 'canbus_query.py')
+if os.path.isfile(_canbus_script):
+    datas.append((_canbus_script, 'src'))
+
 # 这些模块是运行时按名字导入的，PyInstaller 静态分析发现不了
 hiddenimports = [
     'waitress',
